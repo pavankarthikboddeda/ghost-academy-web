@@ -1,0 +1,10 @@
+{
+  "name": "Ghost Academy",
+  "short_name": "Ghost Academy",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#2e070d",
+  "theme_color": "#2e070d",
+  "icons": [{ "src": "../ghost-academy-icon.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any" }]
+}

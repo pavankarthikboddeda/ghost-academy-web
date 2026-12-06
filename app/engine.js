@@ -1,0 +1,611 @@
+/* ===========================================================================
+   GHOST ACADEMY — engine (pure logic, no DOM)
+   makeEngine(DB) -> GA. Your entries come in through GA.setEntries(list).
+   Nothing about ghosts is stored anywhere: every ghost value is a pure
+   function of config + player id + date (string-seeded RNG).
+   Works in the app (window.makeEngine) and in node (module.exports).
+   =========================================================================== */
+(function (root) {
+"use strict";
+
+/* ---- deterministic RNG ---- */
+function xmur3(s){let h=1779033703^s.length;for(let i=0;i<s.length;i++){h=Math.imul(h^s.charCodeAt(i),3432918353);h=h<<13|h>>>19}return()=>{h=Math.imul(h^h>>>16,2246822507);h=Math.imul(h^h>>>13,3266489909);h^=h>>>16;return h>>>0}}
+function mulberry32(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function rngFor(s){return mulberry32(xmur3(s)())}
+function clamp01(x){x=+x||0;return x<0?0:(x>1?1:x)}
+
+/* ---- dates (local noon avoids DST edges) ---- */
+function ymd(d){return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")}
+function parseYmd(s){const[y,m,d]=s.split("-").map(Number);return new Date(y,m-1,d,12,0,0)}
+function addDays(d,n){const r=new Date(d);r.setDate(r.getDate()+n);return r}
+function mondayOf(d){const r=new Date(d);const off=(r.getDay()+6)%7;return addDays(r,-off)}
+const EPOCH=parseYmd("2020-01-06");
+function dayIndex(s){return Math.round((parseYmd(s)-EPOCH)/86400000)}
+const DOW=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+function dowOf(s){return DOW[(parseYmd(s).getDay()+6)%7]}
+function r2(x){return Math.round(x*100)/100}
+
+/* ---- CSV (RFC 4180-ish: quotes, doubled quotes, newlines in quotes) ---- */
+const CSV_COLS=["id","date","hours","category","courage","courage_what","output","output_what","note","logged_at"];
+function parseCsv(text){
+  const rows=[];let row=[],f="",q=false,i=0;
+  text=String(text||"").replace(/^﻿/,"");
+  while(i<text.length){
+    const c=text[i];
+    if(q){
+      if(c==='"'){if(text[i+1]==='"'){f+='"';i+=2;continue;}q=false;i++;continue;}
+      f+=c;i++;continue;
+    }
+    if(c==='"'){q=true;i++;continue;}
+    if(c===","){row.push(f);f="";i++;continue;}
+    if(c==="\r"){i++;continue;}
+    if(c==="\n"){row.push(f);rows.push(row);row=[];f="";i++;continue;}
+    f+=c;i++;
+  }
+  if(f!==""||row.length){row.push(f);rows.push(row);}
+  return rows.filter(r=>!(r.length===1&&r[0]===""));
+}
+/* courage / output are lists of 1–5 ratings, stored as "5 3 1" */
+function levelsOf(v){
+  if(Array.isArray(v))return v.map(Number).filter(n=>Number.isInteger(n)&&n>=1&&n<=5);
+  return String(v==null?"":v).split(/[^0-9]+/).filter(Boolean).map(Number).filter(n=>n>=1&&n<=5);
+}
+function levelSum(v){return levelsOf(v).reduce((a,b)=>a+b,0)}
+function csvField(v){const s=v==null?"":String(v);return /[",\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;}
+function entriesFromCsv(text){
+  const rows=parseCsv(text);if(!rows.length)return [];
+  const head=rows[0].map(h=>h.trim().toLowerCase());
+  const at=k=>head.indexOf(k);
+  return rows.slice(1).map(r=>{
+    const g=k=>{const j=at(k);return j<0||j>=r.length?"":r[j];};
+    return {id:g("id"),date:g("date").trim(),hours:+g("hours")||0,category:g("category").trim(),
+      courage:levelsOf(g("courage")),courage_what:g("courage_what"),
+      output:levelsOf(g("output")),output_what:g("output_what"),
+      note:g("note"),logged_at:g("logged_at")};
+  }).filter(e=>/^\d{4}-\d{2}-\d{2}$/.test(e.date));
+}
+function entriesToCsv(list){
+  const sorted=list.slice().sort((a,b)=>a.date.localeCompare(b.date)||String(a.logged_at).localeCompare(String(b.logged_at))||String(a.id).localeCompare(String(b.id)));
+  return CSV_COLS.join(",")+"\n"+sorted.map(e=>CSV_COLS.map(k=>csvField(k==="hours"?r2(+e[k]||0):(k==="courage"||k==="output")?levelsOf(e[k]).join(" "):e[k])).join(",")).join("\n")+(sorted.length?"\n":"");
+}
+
+function makeEngine(DB){
+const CFG=DB.config||{};
+const F=DB.field||{};
+const TOTAL_PLAYERS=Math.max(1,Math.round(+CFG.players||294));
+const SUBJ_IN=CFG.subjects||{};
+const SUBJ={
+  hours:   Object.assign({fullDay:14,max:120},SUBJ_IN.hours),
+  courage: Object.assign({dailyCap:10,full:50,max:120},SUBJ_IN.courage),
+  shipping:Object.assign({full:25,max:120},SUBJ_IN.output||SUBJ_IN.shipping),
+};
+const C_CAP=+SUBJ.courage.dailyCap>0?+SUBJ.courage.dailyCap:Infinity;
+const capC=p=>Math.min(C_CAP,p);
+const PAPER_MAX=SUBJ.hours.max+SUBJ.courage.max+SUBJ.shipping.max;
+
+/* roster overrides: [id, name, persona] */
+const ROSTER_NAME={},ROSTER_PERSONA={};
+(DB.roster||[]).forEach(row=>{if(!row)return;const id=row[0],nm=row[1],ps=row[2];if(nm)ROSTER_NAME[id]=nm;if(ps)ROSTER_PERSONA[id]=ps});
+function nameOf(id){return ROSTER_NAME[id]||("Player "+id)}
+
+/* ---- clock: recomputed by refreshClock() so the app survives midnight ---- */
+const SEASON_S=CFG.seasonStart||ymd(new Date());
+const SEASON=parseYmd(SEASON_S);
+const HOL=new Set(DB.holidays||[]);
+let ASOF,TODAY_S,WEEK_LIST,FINAL_WEEKS;
+function refreshClock(now){
+  now=now||new Date();
+  ASOF=CFG.asOfDate?parseYmd(CFG.asOfDate):parseYmd(ymd(now));
+  TODAY_S=ymd(ASOF);
+  WEEK_LIST=buildWeeks();FINAL_WEEKS=WEEK_LIST.filter(w=>w.final);
+}
+
+/* ---- daytime "leak": ghosts reveal today's numbers gradually ---- */
+const LEAK_START=CFG.leakStartHour==null?9:+CFG.leakStartHour;
+const LEAK_END=CFG.leakEndHour==null?21:+CFG.leakEndHour;
+function dayFraction(now,start,end){
+  if(start==null)start=LEAK_START;if(end==null)end=LEAK_END;
+  const h=now.getHours()+now.getMinutes()/60+now.getSeconds()/3600;
+  const f=(h-start)/(end-start);
+  return f<=0?0:(f>=1?1:f);
+}
+function leak(full,f){
+  if(f>=1)return full;
+  if(f<=0)return 0;
+  return Math.floor(full*4*f+1e-9)/4;        // revealed in quarter-hour steps
+}
+function leakCtx(){
+  if(CFG.asOfDate)return {today:null,frac:1};
+  const now=new Date();
+  return {today:ymd(now),frac:dayFraction(now)};
+}
+
+/* ---- categories: sub (what you pick) -> main, with aliases merged ---- */
+const normCat=s=>String(s==null?"":s).trim().replace(/\s+/g," ").toLowerCase();
+const MAIN_ORDER=[],SUB_MAIN={},SUB_CANON_LABEL={},ALIAS={},SUB_LIST=[];
+(function(){
+  const cats=DB.categories||{};
+  for(const main in cats){MAIN_ORDER.push(main);for(const s of cats[main]){SUB_MAIN[normCat(s)]=main;SUB_CANON_LABEL[normCat(s)]=String(s).trim();SUB_LIST.push(String(s).trim());}}
+  if(MAIN_ORDER.indexOf("Others")<0)MAIN_ORDER.push("Others");
+  const al=DB.aliases||{};
+  for(const a in al)ALIAS[normCat(a)]=normCat(al[a]);
+})();
+const FALLBACK_MAIN="Others";
+function canonSub(raw){const k=normCat(raw);return ALIAS[k]||k;}
+function mainOf(subKey){return SUB_MAIN[subKey]||FALLBACK_MAIN;}
+function isMapped(subKey){return subKey in SUB_MAIN;}
+
+/* ---- your entries -> per-date indexes (rebuilt by setEntries) ---- */
+let ENTRIES=[],MY_BY_DATE={},MY_BY_DATE_CAT={},MY_COUR={},MY_SHIP={},CAT_LABEL={},CAT_ORDER=[];
+function setEntries(list){
+  ENTRIES=(list||[]).slice();
+  MY_BY_DATE={};MY_BY_DATE_CAT={};MY_COUR={};MY_SHIP={};CAT_LABEL={};CAT_ORDER=[];
+  const sorted=ENTRIES.slice().sort((a,b)=>a.date.localeCompare(b.date));
+  for(const e of sorted){
+    if(!e||!e.date)continue;
+    const n=+e.hours||0;
+    MY_BY_DATE[e.date]=(MY_BY_DATE[e.date]||0)+n;
+    MY_COUR[e.date]=(MY_COUR[e.date]||0)+levelSum(e.courage);
+    MY_SHIP[e.date]=(MY_SHIP[e.date]||0)+levelSum(e.output);
+    const catRaw=(e.category==null?"":String(e.category)).trim();
+    if(catRaw&&n){
+      const k=canonSub(catRaw);
+      if(!(k in CAT_LABEL)){CAT_LABEL[k]=SUB_CANON_LABEL[k]||catRaw;CAT_ORDER.push(k);}
+      (MY_BY_DATE_CAT[e.date]=MY_BY_DATE_CAT[e.date]||{});
+      MY_BY_DATE_CAT[e.date][k]=(MY_BY_DATE_CAT[e.date][k]||0)+n;
+    }
+  }
+}
+function mySessions(ds,catKey){
+  if(!catKey)return MY_BY_DATE[ds]||0;
+  const m=MY_BY_DATE_CAT[ds];return m?(m[catKey]||0):0;
+}
+/* courage points that day, after the daily cap; myCourageRaw is before it */
+function myCourage(ds){return capC(MY_COUR[ds]||0)}
+function myCourageRaw(ds){return MY_COUR[ds]||0}
+function myShipping(ds){return MY_SHIP[ds]||0}
+
+/* ===========================================================================
+   GHOSTS
+   A ghost-day (hours) = curve mean × calibration × (1 + form + streak)
+                         × weekday × episode depth × heater × jitter,
+   capped at maxDaily and stochastically rounded to 0.25h (unbiased).
+   Courage acts and output items are Poisson counts (each rated 1–5) around
+   the ghost's weekly points, sharing its form and its lapse/slump days.
+   =========================================================================== */
+const MAXD=+F.maxDaily||14;
+const EPMAX=Math.max(1,Math.round(+F.episodeMaxDays||6));
+const LAPSE_D=F.lapseDepth||[0,0.15], SLUMP_D=F.slumpDepth||[0.4,0.7];
+function mkCurve(c,fallback){return (c&&c.length?c:fallback).map(p=>[+p[0],+p[1]]).sort((a,b)=>a[0]-b[0]);}
+const CURVE=mkCurve(F.curve,[[1,12],[TOTAL_PLAYERS,0]]);
+/* rating mix (weights for 1..5) of a ghost's courage acts and output items */
+function mkLevels(w,fb){w=(w&&w.length===5?w:fb).map(x=>Math.max(0,+x||0));const t=w.reduce((a,b)=>a+b,0)||1;
+  const p=w.map(x=>x/t);let acc=0;const cum=p.map(x=>acc+=x);return {cum,mean:p.reduce((a,x,i)=>a+x*(i+1),0)};}
+const C_LV=mkLevels(F.courageLevels,[30,25,20,15,10]);
+const S_LV=mkLevels(F.outputLevels,[45,20,20,8,7]);
+function pickLevel(LV,u){for(let i=0;i<5;i++)if(u<LV.cum[i])return i+1;return 5;}
+const C_CURVE=mkCurve(F.courageCurve,[[1,5],[TOTAL_PLAYERS,0]]);
+const S_CURVE=mkCurve(F.shippingCurve,[[1,3],[TOTAL_PLAYERS,0]]);
+function curveAt(C,rank){
+  if(rank<=C[0][0])return C[0][1];
+  for(let i=1;i<C.length;i++){
+    const[a,va]=C[i-1],[b,vb]=C[i];
+    if(rank<=b)return b===a?vb:va+(vb-va)*(rank-a)/(b-a);
+  }
+  return C[C.length-1][1];
+}
+function curveMean(rank){return curveAt(CURVE,rank)}
+function ghostMean(id){const s=F.scale==null?1:+F.scale;return Math.max(0,curveMean(id+1)*s);}
+const LEVELS=(F.levels&&F.levels.length?F.levels:[{min:0,lapse:1,noise:1}]).slice().sort((a,b)=>b.min-a.min);
+function levelOf(m){for(const L of LEVELS)if(m>=L.min)return L;return LEVELS[LEVELS.length-1];}
+const SHAPES={};
+(function(){
+  const src=F.weekShapes||{};
+  for(const k in src){const a=src[k].map(Number);const m=a.reduce((x,y)=>x+y,0)/a.length||1;SHAPES[k]=a.map(v=>v/m);}
+  if(!SHAPES.steady)SHAPES.steady=[1,1,1,1,1,1,1];
+})();
+const P2=(DB.personas||[]);
+const P2_BY_NAME={};P2.forEach(p=>{P2_BY_NAME[String(p.name).toLowerCase()]=p});
+const P2_WT=P2.reduce((a,p)=>a+(p.weight||1),0)||1;
+const P2_FALLBACK={name:"Default",formAmp:0.08,formWeeks:4,streakAmp:0.1,streakDays:5,lapseRate:1,lapseLen:1.5,slumpShare:0.5,heaterRate:0.04,heaterBoost:1.4,jitter:0.1,shape:"steady"};
+function persona2Of(id){
+  const ov=ROSTER_PERSONA[id];
+  if(ov&&P2_BY_NAME[String(ov).toLowerCase()])return P2_BY_NAME[String(ov).toLowerCase()];
+  let r=rngFor("persona|"+id)()*P2_WT,acc=0;
+  for(const p of P2){acc+=(p.weight||1);if(r<acc)return p}
+  return P2[P2.length-1]||P2_FALLBACK;
+}
+const GP_CACHE={};
+function ghostParams(id){
+  if(GP_CACHE[id])return GP_CACHE[id];
+  const P=Object.assign({},P2_FALLBACK,persona2Of(id));
+  const mean=ghostMean(id), L=levelOf(mean);
+  const p=Math.min(0.9,Math.max(0,(+P.lapseRate||0)*(L.lapse==null?1:+L.lapse)/30));
+  const q=(+P.lapseLen>1)?1-1/(+P.lapseLen):0;
+  let none=1;for(let k=0;k<EPMAX;k++)none*=1-p*Math.pow(q,k);
+  const pEp=1-none;
+  const ss=clamp01(P.slumpShare);
+  const eDepth=ss*(SLUMP_D[0]+SLUMP_D[1])/2+(1-ss)*(LAPSE_D[0]+LAPSE_D[1])/2;
+  const boost=Math.max(1.25,+P.heaterBoost||1.25);
+  const eHeat=1+(1-pEp)*(+P.heaterRate||0)*((1.25+boost)/2-1);
+  const epCorr=1/(1-pEp*(1-eDepth));
+  const corr=epCorr/eHeat;
+  return GP_CACHE[id]={P,mean,L,p,q,pEp,boost,corr,epCorr,shape:SHAPES[P.shape]||SHAPES.steady,
+    cWeek:Math.max(0,curveAt(C_CURVE,id+1)),sWeek:Math.max(0,curveAt(S_CURVE,id+1))};
+}
+function vnoise(key,di,wl){
+  wl=Math.max(1,wl);
+  const t=di/wl,i=Math.floor(t),f=t-i;
+  const a=rngFor(key+"|"+i)()*2-1,b=rngFor(key+"|"+(i+1))()*2-1,u=f*f*(3-2*f);
+  return a+(b-a)*u;
+}
+function episodeAt(id,di,G){
+  if(G.p<=0)return null;
+  for(let k=0;k<EPMAX;k++){
+    const r=rngFor("ep|"+id+"|"+(di-k));
+    if(r()>=G.p)continue;
+    const u=r();
+    const len=G.q>0?Math.min(EPMAX,1+Math.floor(Math.log(1-u)/Math.log(G.q))):1;
+    if(k>=len)continue;
+    const slump=r()<clamp01(G.P.slumpShare);
+    const D=slump?SLUMP_D:LAPSE_D;
+    return {kind:slump?"slump":"lapse",depth:D[0]+r()*(D[1]-D[0]),start:di-k,len};
+  }
+  return null;
+}
+function poisson(lambda,r){
+  if(!(lambda>0))return 0;
+  const L=Math.exp(-lambda);let k=0,p=1;
+  do{k++;p*=r();}while(p>L&&k<50);
+  return k-1;
+}
+function ghostDayDetail(id,ds){
+  const G=ghostParams(id),P=G.P,di=dayIndex(ds);
+  const form=vnoise("f|"+id,di,(+P.formWeeks||4)*7)*(+P.formAmp||0);
+  const streak=vnoise("s|"+id,di,+P.streakDays||5)*(+P.streakAmp||0);
+  const mult=Math.max(0.2,1+form+streak);
+  const wd=G.shape[(parseYmd(ds).getDay()+6)%7];
+  const ep=episodeAt(id,di,G);
+  const r=rngFor("d2|"+id+"|"+ds);
+  const hu=r(),hb=r(),u1=r(),u2=r(),ur=r();
+  const heat=(!ep&&hu<(+P.heaterRate||0))?1.25+hb*(G.boost-1.25):1;
+  const sd=(+P.jitter||0)*(G.L.noise==null?1:+G.L.noise);
+  const z=Math.sqrt(-2*Math.log(1-u1))*Math.cos(2*Math.PI*u2);
+  const jit=Math.exp(sd*z-sd*sd/2);
+  let x=G.mean>0?G.mean*G.corr*mult*wd*(ep?ep.depth:1)*heat*jit:0;
+  if(!(x>0))x=0;if(x>MAXD)x=MAXD;
+  const value=Math.min(MAXD,Math.floor(x*4+ur)/4);
+  // courage acts + output items: daily Poisson counts around weekly points/7
+  // (÷ the mean rating), each rated 1–5, sharing form and episodes.
+  const cr=rngFor("cs|"+id+"|"+ds);
+  const dayMult=(1+form)*(ep?ep.depth*G.epCorr:G.epCorr);
+  const nC=poisson(G.cWeek/7/C_LV.mean*dayMult,cr);
+  const nS=poisson(G.sWeek/7/S_LV.mean*dayMult,cr);
+  const cActs=[],sActs=[];
+  for(let i=0;i<nC;i++)cActs.push({lv:pickLevel(C_LV,cr()),t:cr()});
+  for(let i=0;i<nS;i++)sActs.push({lv:pickLevel(S_LV,cr()),t:cr()});
+  const courage=capC(cActs.reduce((a,x)=>a+x.lv,0));
+  const shipping=sActs.reduce((a,x)=>a+x.lv,0);
+  return {value,raw:x,ep,heater:heat>1,form,streak,courage,shipping,cActs,sActs};
+}
+const GD_CACHE=new Map();
+function ghostDetail(id,ds){
+  const key=id+"|"+ds;
+  let v=GD_CACHE.get(key);
+  if(v===undefined){v=ghostDayDetail(id,ds);GD_CACHE.set(key,v);}
+  return v;
+}
+function ghostDay(id,ds){return ghostDetail(id,ds).value}
+/* today's numbers as revealed so far (hours leak in quarters, acts one by one) */
+function ghostSeen(id,ds,ctx){
+  const d=ghostDetail(id,ds);
+  if(!(ctx&&ctx.today&&ds===ctx.today))return {h:d.value,c:d.courage,s:d.shipping};
+  const f=ctx.frac;
+  const seen=a=>a.reduce((s,x)=>s+(x.t<=f?x.lv:0),0);
+  return {h:leak(d.value,f),c:capC(seen(d.cActs)),s:seen(d.sActs)};
+}
+function isGhosted(id){return ghostMean(id)<4}
+
+/* ===========================================================================
+   MARKS — the weekly paper (3 subjects × 120)
+   =========================================================================== */
+const K_PICK=Math.max(1,Math.min(7,Math.round(CFG.pickDays==null?5:+CFG.pickDays)));
+function hoursMarks(sum,K){if(!K)return 0;return Math.min(SUBJ.hours.max,Math.round(sum/K/SUBJ.hours.fullDay*SUBJ.hours.max));}
+function dayMarks(h){return hoursMarks(h,1)}
+/* courage / output: weekly points (courage already capped per day) → marks */
+function courageMarks(p){return Math.min(SUBJ.courage.max,Math.round(p/SUBJ.courage.full*SUBJ.courage.max));}
+function shippingMarks(p){return Math.min(SUBJ.shipping.max,Math.round(p/SUBJ.shipping.full*SUBJ.shipping.max));}
+
+/* ===========================================================================
+   DAYS, WEEKS, THE DRAW
+   =========================================================================== */
+function isGameDay(ds){return ds>=SEASON_S&&!HOL.has(ds);}
+function weekDates(ws){const d0=parseYmd(ws),out=[];for(let i=0;i<7;i++)out.push(ymd(addDays(d0,i)));return out;}
+function drawFor(pid,ws,pred){
+  pred=pred||isGameDay;
+  const dates=weekDates(ws);
+  const r=rngFor("draw|"+(CFG.drawSalt||"")+"|"+pid+"|"+ws);
+  const o=[0,1,2,3,4,5,6];
+  for(let i=6;i>0;i--){const j=Math.floor(r()*(i+1));const t=o[i];o[i]=o[j];o[j]=t;}
+  const picked=new Set();
+  for(const i of o){if(picked.size>=K_PICK)break;if(pred(dates[i]))picked.add(dates[i]);}
+  return picked;
+}
+function buildWeeks(){
+  const w0=mondayOf(SEASON),weeks=[];
+  for(let k=0;;k++){
+    const start=addDays(w0,7*k);
+    if(start>ASOF)break;
+    const end=addDays(start,6);
+    weeks.push({ws:ymd(start),start,end,final:ASOF>end,live:start<=ASOF&&ASOF<=end,
+      title:"Week of "+start.toLocaleDateString(undefined,{day:"numeric",month:"short"})});
+  }
+  return weeks;
+}
+function sortRows(rows,key,tie){
+  rows.sort((a,b)=>b[key]-a[key]||(tie?b[tie]-a[tie]:0)||(a.me?-1:b.me?1:a.id-b.id));
+  rows.forEach((r,i)=>r.rank=i+1);
+  return rows;
+}
+/* a finished week: hours on drawn days + courage + shipping over the week */
+function weekResults(ws,catKey){
+  const dates=weekDates(ws),game=dates.map(isGameDay);
+  const n=game.filter(Boolean).length,K=Math.min(K_PICK,n);
+  const mk=(id,me,vals,cour,ship,dr)=>{
+    let score=0,total=0;vals.forEach((v,i)=>{total+=v;if(dr.has(dates[i]))score+=v;});
+    const hm=hoursMarks(score,K),cm=courageMarks(cour),sm=shippingMarks(ship);
+    const expH=n?total*K/n:0;
+    return {id,me,name:me?(CFG.myName||"You"):nameOf(id),vals,drawn:dr,score,total,
+      courage:cour,shipping:ship,hm,cm,sm,marks:hm+cm+sm,expH,expMarks:hoursMarks(expH,K)+cm+sm};
+  };
+  const rows=[];
+  for(let id=0;id<TOTAL_PLAYERS;id++){
+    let c=0,s=0;const vals=dates.map((ds,i)=>{if(!game[i])return 0;const d=ghostDetail(id,ds);c+=d.courage;s+=d.shipping;return d.value;});
+    rows.push(mk(id,false,vals,c,s,drawFor(id,ws)));
+  }
+  {let c=0,s=0;const vals=dates.map((ds,i)=>{if(!game[i])return 0;c+=myCourage(ds);s+=myShipping(ds);return mySessions(ds,catKey);});
+   rows.push(mk(-1,true,vals,c,s,drawFor("me",ws)));}
+  const byExp=rows.slice();sortRows(byExp,"expMarks","expH");byExp.forEach(r=>r.expRank=r.rank);
+  sortRows(rows,"marks","score");
+  return {ws,dates,game,n,K,rows,me:rows.find(r=>r.me)};
+}
+/* one day's game (hours only) */
+function dayResults(ds,catKey){
+  const ctx=leakCtx(),rows=[];
+  for(let id=0;id<TOTAL_PLAYERS;id++){
+    const g=ghostSeen(id,ds,ctx);
+    rows.push({id,me:false,name:nameOf(id),v:g.h,c:g.c,s:g.s});
+  }
+  rows.push({id:-1,me:true,name:CFG.myName||"You",v:mySessions(ds,catKey),c:myCourage(ds),s:myShipping(ds)});
+  sortRows(rows,"v");
+  return rows;
+}
+function fracSum(sortedVals,k){
+  let s=0;const w=Math.floor(k);
+  for(let i=0;i<w&&i<sortedVals.length;i++)s+=sortedVals[i];
+  if(w<sortedVals.length)s+=(k-w)*sortedVals[w];
+  return s;
+}
+/* live-week projection in marks. Ghost standings stay sealed; you get a band:
+   your worst / best draw of the days so far (hours) + courage + shipping so
+   far, against every ghost's expected hours marks + their courage + shipping
+   so far. */
+function weekProjection(ws){
+  const ctx=leakCtx(),dates=weekDates(ws);
+  const n=dates.filter(isGameDay).length,K=Math.min(K_PICK,n);
+  const el=dates.filter(ds=>isGameDay(ds)&&parseYmd(ds)<=ASOF),e=el.length;
+  if(!e||!n)return null;
+  const kE=K*e/n;
+  const g=[];
+  for(let id=0;id<TOTAL_PLAYERS;id++){
+    let t=0,c=0,s=0;
+    for(const ds of el){const v=ghostSeen(id,ds,ctx);t+=v.h;c+=v.c;s+=v.s;}
+    const exp=hoursMarks(t/e,1)+courageMarks(c)+shippingMarks(s);
+    g.push({id,t,c,s,exp});
+  }
+  const my=el.map(ds=>mySessions(ds,null));
+  const myTot=my.reduce((a,b)=>a+b,0);
+  const myC=el.reduce((a,ds)=>a+myCourage(ds),0),myS=el.reduce((a,ds)=>a+myShipping(ds),0);
+  const asc=my.slice().sort((a,b)=>a-b),desc=asc.slice().reverse();
+  const loH=kE?fracSum(asc,kE)/kE:0,hiH=kE?fracSum(desc,kE)/kE:0,midH=myTot/e;
+  const cs=courageMarks(myC)+shippingMarks(myS);
+  const lo=hoursMarks(loH,1)+cs,hi=hoursMarks(hiH,1)+cs,mid=hoursMarks(midH,1)+cs;
+  const rankAt=x=>1+g.filter(v=>v.exp>x).length;
+  const sortedExp=g.map(v=>v.exp).sort((a,b)=>b-a);
+  return {n,K,e,el,lo,hi,mid,best:rankAt(hi),worst:rankAt(lo),exp:rankAt(mid),
+    myTot,myAvg:myTot/e,myC,myS,hmMid:hoursMarks(midH,1),cm:courageMarks(myC),sm:shippingMarks(myS),
+    tenth:sortedExp[9]||0,g};
+}
+
+/* ===========================================================================
+   CATEGORY SPLIT (hours)
+   =========================================================================== */
+function splitDays(days,drawn){
+  const M={};let all=0,allC=0;const unmapped=new Set();
+  const add=(main,sub,label,h,c)=>{
+    const m=M[main]=M[main]||{key:main,label:main,h:0,c:0,subs:{}};
+    m.h+=h;m.c+=c;
+    const s=m.subs[sub]=m.subs[sub]||{key:sub,label,h:0,c:0};
+    s.h+=h;s.c+=c;
+  };
+  for(const ds of days){
+    if(!isGameDay(ds)||parseYmd(ds)>ASOF)continue;
+    const mp=MY_BY_DATE_CAT[ds]||{},inDraw=!!(drawn&&drawn.has(ds));
+    let catSum=0;
+    for(const k in mp){
+      const v=mp[k];catSum+=v;if(!isMapped(k)&&v>0)unmapped.add(CAT_LABEL[k]);
+      add(mainOf(k),k,CAT_LABEL[k],v,inDraw?v:0);
+    }
+    const rest=mySessions(ds,null)-catSum;
+    if(rest>1e-9){add(FALLBACK_MAIN,"","Uncategorized",rest,inDraw?rest:0);unmapped.add("(blank)");}
+    all+=mySessions(ds,null);if(inDraw)allC+=mySessions(ds,null);
+  }
+  return {M,all,allC,unmapped:[...unmapped]};
+}
+function prevWeekDays(days){
+  return days.filter(ds=>!HOL.has(ds)&&parseYmd(ds)<=ASOF).map(ds=>ymd(addDays(parseYmd(ds),-7)));
+}
+function catSplit(dates,drawn){
+  const cur=splitDays(dates,drawn),prev=splitDays(prevWeekDays(dates),null);
+  const sortH=(a,b)=>b.h-a.h||a.label.localeCompare(b.label);
+  const rows=Object.values(cur.M).filter(m=>m.h>1e-9).map(m=>{
+    const pm=prev.M[m.key];
+    return Object.assign({},m,{d:m.h-(pm?pm.h:0),
+      subs:Object.values(m.subs).filter(s=>s.h>1e-9).map(s=>{const ps=pm&&pm.subs[s.key];return Object.assign({},s,{d:s.h-(ps?ps.h:0)});}).sort(sortH)});
+  });
+  for(const k in prev.M){if(!cur.M[k]&&prev.M[k].h>1e-9)rows.push({key:k,label:k,h:0,c:0,d:-prev.M[k].h,subs:[]});}
+  rows.sort(sortH);
+  return {rows,all:cur.all,allC:cur.allC,dAll:cur.all-prev.all,unmapped:cur.unmapped,prevAll:prev.all};
+}
+
+/* ===========================================================================
+   ENTRY RULES: shared by the app's form and the command line (cli/ga.js)
+   =========================================================================== */
+const MAX_LV=10;                                   // ratings per entry
+/* v = {date,hours,category,courage,courage_what,output,output_what,note};
+   old = the entry v replaces (an edit), or null. */
+function checkEntry(v,old){
+  const errs=[],cl=levelsOf(v.courage),ol=levelsOf(v.output),h=+v.hours||0;
+  const okDate=/^\d{4}-\d{2}-\d{2}$/.test(v.date||"");
+  if(!okDate)errs.push("Pick a date.");
+  else if(v.date>TODAY_S)errs.push("That date is in the future.");
+  else if(v.date<SEASON_S)errs.push("That's before the season started ("+SEASON_S+").");
+  if(isNaN(+v.hours)||h<0)errs.push("Hours must be a number.");
+  else if(h>MAXD)errs.push("Hours look too high (max "+MAXD+").");
+  const same=!!(old&&old.date===v.date);
+  const dayH=okDate?mySessions(v.date,null)-(same?(+old.hours||0):0)+h:h;
+  if(dayH>MAXD)errs.push("That makes "+r2(dayH)+"h in one day.");
+  if(h>0&&!v.category)errs.push("Pick a category for the hours.");
+  const catKey=v.category?canonSub(v.category):null;
+  const cNow=levelSum(cl),cDay=(okDate?myCourageRaw(v.date):0)-(same?levelSum(old.courage):0)+cNow;
+  if(cl.length>MAX_LV)errs.push("That's a lot of courage acts for one entry (max "+MAX_LV+").");
+  if(ol.length>MAX_LV)errs.push("That's a lot of output for one entry (max "+MAX_LV+").");
+  if(cl.length&&!v.courage_what)errs.push("Say what the scary thing was.");
+  if(ol.length&&!v.output_what)errs.push("Say what went out.");
+  if(!errs.length&&!(h>0)&&!cl.length&&!ol.length)errs.push("Add some hours, a courage act or some output.");
+  return {errs,dayH,cNow,cDay,oNow:levelSum(ol),catKey,mapped:catKey?isMapped(catKey):true,main:catKey?mainOf(catKey):null};
+}
+function newEntryId(){return "e"+Date.now().toString(36)+Math.floor(Math.random()*1296).toString(36).padStart(2,"0");}
+function stampNow(){const d=new Date();return ymd(d)+"T"+[d.getHours(),d.getMinutes(),d.getSeconds()].map(x=>String(x).padStart(2,"0")).join(":");}
+function describeEntry(v){
+  const p=[],cl=levelsOf(v.courage),ol=levelsOf(v.output);
+  if(+v.hours)p.push(r2(+v.hours)+"h "+v.category);if(cl.length)p.push("courage "+cl.join("+"));if(ol.length)p.push("output "+ol.join("+"));
+  return v.date+" · "+p.join(" · ");
+}
+
+refreshClock();
+
+/* ===========================================================================
+   TESTS (fast): run in the app on every load and by tests/run-tests.js
+   =========================================================================== */
+function makeTester(label){
+  let pass=0,fail=0;const fails=[];
+  const ok=(c,m)=>{if(c)pass++;else{fail++;fails.push(m);if(typeof console!=="undefined")console.error(label+" FAIL:",m);}};
+  const eq=(a,b,m)=>ok(a===b,m+" (got "+a+", want "+b+")");
+  const done=()=>{if(typeof console!=="undefined")console.log(label+": "+pass+" passed"+(fail?", "+fail+" FAILED":""));return {pass,fail,fails};};
+  return {ok,eq,done};
+}
+function runFastTests(){
+  const T=makeTester("Ghost Academy self-tests");const {ok,eq}=T;
+  // leak
+  const at=h=>({getHours:()=>Math.floor(h),getMinutes:()=>Math.round((h%1)*60),getSeconds:()=>0});
+  const fr=h=>dayFraction(at(h),9,21);
+  eq(fr(8),0,"frac 8AM=0");eq(fr(12),0.25,"frac 12=.25");eq(fr(15),0.5,"frac 3PM=.5");eq(fr(23),1,"frac 11PM=1");
+  [[8,0],[9,0],[11,1],[13,2],[15,3],[17,4],[19,5],[21,6],[23,6]].forEach(p=>eq(leak(6,fr(p[0])),p[1],"leak6 @"+p[0]+":00"));
+  for(let N=0;N<=MAXD;N++){
+    let prev=-1,good=true;
+    for(let h=8;h<=22;h+=0.5){const v=leak(N,fr(h));if(v<prev||v<0||v>N||!Number.isInteger(v*4))good=false;prev=v;}
+    ok(good,"leak quarter-steps+monotonic+bounded N="+N);
+  }
+  // marks
+  eq(hoursMarks(SUBJ.hours.fullDay*K_PICK,K_PICK),SUBJ.hours.max,"a full day on every drawn day = full hours marks");
+  eq(hoursMarks(99,K_PICK),SUBJ.hours.max,"hours marks capped");
+  eq(hoursMarks(0,K_PICK),0,"no hours = 0");
+  eq(courageMarks(SUBJ.courage.full),SUBJ.courage.max,"courage: full points = full marks");
+  eq(courageMarks(SUBJ.courage.full*3),SUBJ.courage.max,"courage marks capped");
+  eq(shippingMarks(SUBJ.shipping.full),SUBJ.shipping.max,"output: full points = full marks");
+  eq(shippingMarks(SUBJ.shipping.full*3),SUBJ.shipping.max,"output marks capped");
+  ok(Number.isInteger(courageMarks(7))&&Number.isInteger(shippingMarks(7)),"marks are whole numbers");
+  if(K_PICK===5&&SUBJ.hours.fullDay===14&&SUBJ.hours.max===120)eq(hoursMarks(70,5),120,"70h on 5 drawn days = 120");
+  if(SUBJ.courage.full===50&&SUBJ.courage.max===120)eq(courageMarks(30),72,"30 courage points = 72");
+  if(SUBJ.shipping.full===25&&SUBJ.shipping.max===120)eq(shippingMarks(20),96,"20 output points = 96");
+  eq(levelSum("5 3 1"),9,"levels sum");eq(levelsOf("5, 7, 0, 2").join(),"5,2","only ratings 1–5 are kept");
+  eq(PAPER_MAX,SUBJ.hours.max+SUBJ.courage.max+SUBJ.shipping.max,"paper total");
+  // curve
+  let mono=true;for(let r=2;r<=TOTAL_PLAYERS;r++)if(curveMean(r)>curveMean(r-1)+1e-9)mono=false;
+  ok(mono,"hours curve non-increasing with rank");
+  // ghost days: pure, bounded, order-independent
+  const ids=[0,1,5,9,14,40,120,250,TOTAL_PLAYERS-1].filter(i=>i<TOTAL_PLAYERS);
+  const ds0=["2027-01-04","2027-01-05","2027-01-10","2027-02-14","2027-06-30"];
+  const sig=d=>[d.value,d.courage,d.shipping].join("/");
+  const first=ids.map(id=>ds0.map(ds=>sig(ghostDayDetail(id,ds))));
+  const second=ids.slice().reverse().map(id=>ds0.slice().reverse().map(ds=>sig(ghostDayDetail(id,ds))).reverse()).reverse();
+  ok(JSON.stringify(first)===JSON.stringify(second),"ghost days are order-independent and pure");
+  ok(ids.every(id=>ds0.every(ds=>{const d=ghostDayDetail(id,ds);return Number.isInteger(d.value*4)&&d.value>=0&&d.value<=MAXD&&Number.isInteger(d.courage)&&d.courage>=0&&d.courage<=C_CAP&&Number.isInteger(d.shipping)&&d.shipping>=0&&d.cActs.every(a=>a.lv>=1&&a.lv<=5);})),"ghost days bounded, courage within the daily cap, ratings 1–5");
+  // leak of counts: monotonic, full at end of day
+  {const ctx0={today:"2027-01-05",frac:0},ctx1={today:"2027-01-05",frac:1};
+   let mono2=true;for(const id of ids){let pc=-1;for(let f=0;f<=1.0001;f+=0.1){const v=ghostSeen(id,"2027-01-05",{today:"2027-01-05",frac:f}).c;if(v<pc)mono2=false;pc=v;}}
+   ok(mono2,"courage reveals monotonically through the day");
+   ok(ids.every(id=>ghostSeen(id,"2027-01-05",ctx0).c===0&&ghostSeen(id,"2027-01-05",ctx1).c===ghostDetail(id,"2027-01-05").courage),"counts hidden at start, complete at end");}
+  // the draw
+  const ws0=ymd(mondayOf(parseYmd("2027-01-04")));
+  let drawOk=true,stable=true,inWeek=true;
+  for(let w=0;w<30;w++){
+    const ws=ymd(addDays(parseYmd(ws0),7*w)),dates=weekDates(ws);
+    const n=dates.filter(isGameDay).length;
+    for(const pid of [0,7,123,"me"]){
+      const d=drawFor(pid,ws);
+      if(d.size!==Math.min(K_PICK,n))drawOk=false;
+      for(const x of d){if(dates.indexOf(x)<0||!isGameDay(x))inWeek=false;}
+      const d2=drawFor(pid,ws);if([...d].join()!==[...d2].join())stable=false;
+    }
+  }
+  ok(drawOk,"draw size = min(pickDays, game days)");ok(inWeek,"draw stays inside its week, never a holiday");ok(stable,"draw is deterministic");
+  const sigs=new Set();for(let id=0;id<40;id++)sigs.add([...drawFor(id,ws0,()=>true)].sort().join());
+  ok(sigs.size>5,"draws are independent across players");
+  eq(drawFor("me",ws0,ds=>ds===ws0).size,1,"one game day in a week -> it counts");
+  ok(!isGameDay(ymd(addDays(SEASON,-1)))&&isGameDay(SEASON_S)===!HOL.has(SEASON_S),"season start is the first game day");
+  // scoring (on a week of real-season dates, so it uses whatever entries are loaded)
+  const R=weekResults(ymd(mondayOf(SEASON)),null);
+  ok(R.rows.every(r=>Math.abs(r.score-R.dates.reduce((s,ds,i)=>s+(r.drawn.has(ds)?r.vals[i]:0),0))<1e-9),"hours score = sum of drawn days");
+  ok(R.rows.every(r=>r.marks===r.hm+r.cm+r.sm&&r.marks<=PAPER_MAX),"marks = hours + courage + shipping, within the paper");
+  ok(R.rows.every((r,i)=>i===0||R.rows[i-1].marks>=r.marks),"week results sorted by marks");
+  // categories
+  eq(canonSub("  listen "),"listening","alias Listen -> Listening");
+  eq(mainOf(canonSub("Chore")),"Chores","Chore -> Chores");
+  eq(mainOf(canonSub("Mumble")),"Music","Mumble -> Music");
+  eq(mainOf("never-seen-before"),"Others","unmapped -> Others");
+  // CSV round trip
+  const sample=[{id:"a",date:"2027-01-05",hours:2.25,category:"Engg",courage:[5,3],courage_what:'asked "why", then, waited',output:[],output_what:"",note:"line1\nline2",logged_at:"2027-01-05T10:00:00"}];
+  const back=entriesFromCsv(entriesToCsv(sample));
+  ok(back.length===1&&back[0].courage_what===sample[0].courage_what&&back[0].note===sample[0].note&&back[0].hours===2.25,"CSV round-trips quotes, commas and newlines");
+  ok(back[0].courage.join()==="5,3"&&back[0].output.length===0,"CSV round-trips ratings");
+  eq(entriesFromCsv(CSV_COLS.join(",")+"\n").length,0,"header-only CSV = no entries");
+  return T.done();
+}
+
+return {
+  // data
+  setEntries,entries:()=>ENTRIES,entriesFromCsv,entriesToCsv,CSV_COLS,
+  // clock
+  refreshClock,get ASOF(){return ASOF},get TODAY_S(){return TODAY_S},get WEEK_LIST(){return WEEK_LIST},get FINAL_WEEKS(){return FINAL_WEEKS},
+  SEASON_S,SEASON,HOL,CFG,SUBJ,PAPER_MAX,TOTAL_PLAYERS,K_PICK,MAXD,
+  // helpers
+  ymd,parseYmd,addDays,mondayOf,dowOf,r2,nameOf,isGhosted,isGameDay,weekDates,leakCtx,
+  canonSub,mainOf,isMapped,SUB_LIST,MAIN_ORDER,
+  get CAT_ORDER(){return CAT_ORDER},get CAT_LABEL(){return CAT_LABEL},
+  mySessions,myCourage,myCourageRaw,myShipping,levelsOf,levelSum,C_CAP,
+  // engine
+  ghostDay,ghostDetail,ghostDayDetail,ghostSeen,ghostMean,ghostParams,curveMean,drawFor,
+  weekResults,dayResults,weekProjection,catSplit,splitDays,prevWeekDays,
+  hoursMarks,dayMarks,courageMarks,shippingMarks,
+  // entries
+  checkEntry,newEntryId,stampNow,describeEntry,MAX_LV,
+  runFastTests,
+};
+}
+
+const api={makeEngine,parseCsv,entriesFromCsv,entriesToCsv,CSV_COLS,levelsOf,levelSum};
+if(typeof module!=="undefined"&&module.exports)module.exports=api;
+else root.GAEngine=api;
+})(typeof window!=="undefined"?window:globalThis);

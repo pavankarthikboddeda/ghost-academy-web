@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>Ghost Academy</title>
+<link rel="icon" href="../ghost-academy-icon.png" />
+<!-- iPhone: Add to Home Screen opens it full-screen like an app -->
+<link rel="apple-touch-icon" href="../ghost-academy-icon.png" />
+<link rel="manifest" href="manifest.webmanifest" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="Ghost Academy" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="theme-color" content="#2e070d" />
+<link rel="stylesheet" href="style.css" />
+<script src="../config.js"></script>
+<script src="engine.js"></script>
+</head>
+<body>
+<div class="sheet">
+  <header>
+    <div class="src" id="src"></div>
+    <button class="logbtn" id="logBtn" title="Log an entry (⌘N)">＋ Log</button>
+    <svg class="crest" viewBox="0 0 48 54" aria-hidden="true">
+      <path d="M24 1 L46 8 V28 C46 42 36 50 24 53 C12 50 2 42 2 28 V8 Z" fill="#fbf4df" stroke="#641722" stroke-width="2"/>
+      <path d="M24 12 C18 12 15 16 15 22 C15 30 19 36 24 39 C29 36 33 30 33 22 C33 16 30 12 24 12 Z" fill="#641722"/>
+      <circle cx="20.5" cy="22" r="2" fill="#fbf4df"/><circle cx="27.5" cy="22" r="2" fill="#fbf4df"/>
+      <path d="M16 44 H32" stroke="#9c7a36" stroke-width="2"/>
+    </svg>
+    <p class="kicker">Department of Sustained Output</p>
+    <h1>Ghost Academy</h1>
+    <p class="motto">disciplina · ludus · constantia</p>
+  </header>
+
+  <div class="tabs" role="tablist">
+    <button class="tab" id="tab-today" role="tab" aria-selected="true">Today</button>
+    <button class="tab" id="tab-week" role="tab" aria-selected="false">This Week</button>
+    <button class="tab" id="tab-results" role="tab" aria-selected="false">Results</button>
+    <button class="tab" id="tab-record" role="tab" aria-selected="false">My Record</button>
+    <button class="tab" id="tab-log" role="tab" aria-selected="false">Log</button>
+  </div>
+
+  <section id="setupView" hidden>
+    <form class="setup" id="setupForm" autocomplete="off">
+      <h2>Connect to GitHub</h2>
+      <p>Your log lives in <b>entries.csv</b> in your private repo. This device reads and writes it with a GitHub token that stays on this device only.</p>
+      <div class="fld"><label for="gToken">GitHub token</label><input type="password" id="gToken" placeholder="github_pat_…" autocapitalize="off" spellcheck="false" /></div>
+      <div class="fld"><label for="gRepo">Repo</label><input type="text" id="gRepo" placeholder="owner/name" autocapitalize="off" spellcheck="false" /></div>
+      <div class="fgrid2">
+        <div class="fld"><label for="gBranch">Branch</label><input type="text" id="gBranch" autocapitalize="off" spellcheck="false" /></div>
+        <div class="fld"><label for="gDir">Folder</label><input type="text" id="gDir" placeholder="ghost-academy" autocapitalize="off" spellcheck="false" /></div>
+      </div>
+      <p class="small">Fine-grained token · only this repo · Repository permissions → Contents: Read and write. Nothing else.</p>
+      <div class="factions"><span class="err" id="gErr"></span><button type="submit" class="btn-main" id="gGo">Connect</button></div>
+    </form>
+  </section>
+
+  <section id="todayView"><div id="todayBody"></div></section>
+  <section id="weekView" style="display:none"><div id="weekBody"></div></section>
+  <section id="resultsView" style="display:none"><div id="resultsBody"></div></section>
+  <section id="recordView" style="display:none"><div id="recordBody"></div></section>
+  <section id="logView" style="display:none"><div id="logBody"></div></section>
+
+  <footer>tutu needs love to thrive</footer>
+</div>
+
+<div class="scrim" id="scrim" hidden>
+  <form class="dialog" id="entryForm" autocomplete="off" novalidate>
+    <h2><span id="formTitle">Log an entry</span><small id="formSub">one line · hours · courage · output</small></h2>
+    <div class="fgrid">
+      <div class="fld"><label for="fDate">Date</label><input type="date" id="fDate" required /><div class="hint" id="hDate"></div></div>
+      <div class="fld"><label for="fHours">Hours</label><input type="number" id="fHours" min="0" max="14" step="0.25" inputmode="decimal" placeholder="0" /><div class="hint" id="hHours"></div></div>
+      <div class="fld full"><label for="fCat">Category (for the hours)</label><input type="text" id="fCat" list="catList" placeholder="Engg, Mumble, Practice…" /><datalist id="catList"></datalist><div class="hint" id="hCat"></div></div>
+
+      <div class="fsec"><span>Courage</span><span id="sCourage">rate each scary act 1–5 · a day counts up to 10</span></div>
+      <div class="fld full">
+        <div class="rate" id="fCourage" data-kind="courage" role="group" aria-label="Courage acts, rated 1 to 5">
+          <span class="radd">add an act</span>
+          <button type="button" data-add="1">1</button><button type="button" data-add="2">2</button><button type="button" data-add="3">3</button><button type="button" data-add="4">4</button><button type="button" data-add="5">5</button>
+          <span class="rlist"></span>
+        </div>
+        <input type="text" id="fCourageWhat" placeholder="what was scary? e.g. posted a sketch, asked for feedback" aria-label="What was scary" />
+        <div class="hint" id="hCourage"></div>
+      </div>
+
+      <div class="fsec"><span>Output</span><span id="sOutput">rate each 1–5</span></div>
+      <div class="fld full">
+        <div class="rate" id="fOutput" data-kind="output" role="group" aria-label="Output items, rated 1 to 5">
+          <span class="radd">add an item</span>
+          <button type="button" data-add="1">1</button><button type="button" data-add="2">2</button><button type="button" data-add="3">3</button><button type="button" data-add="4">4</button><button type="button" data-add="5">5</button>
+          <span class="rlist"></span>
+        </div>
+        <input type="text" id="fOutputWhat" placeholder="what went out? e.g. reel posted, song finished" aria-label="What went out" />
+        <div class="hint" id="hOutput"></div>
+      </div>
+
+      <div class="fld full"><label for="fNote">Note (optional)</label><textarea id="fNote" rows="2" placeholder="anything worth remembering"></textarea></div>
+    </div>
+    <div class="factions">
+      <span class="err" id="fErr"></span>
+      <button type="button" class="btn-ghost" id="fCancel">Cancel</button>
+      <button type="submit" class="btn-main" id="fSave">Save</button>
+    </div>
+  </form>
+</div>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script src="ui.js"></script>
+</body>
+</html>
