@@ -216,6 +216,7 @@ header{position:relative;}
 
 /* results list with subject columns */
 .list-head.r7,.row.r7{grid-template-columns:48px 1fr 92px 38px 38px 38px 58px;}
+.list-head.r6,.row.r6{grid-template-columns:48px 1fr 38px 38px 38px 58px;}
 .row .sc{text-align:right;font-variant-numeric:tabular-nums;font-size:13px;color:var(--ink-soft);}
 .list-head .sc{text-align:right;}
 .hrow.r7{grid-template-columns:1fr 56px 44px 44px 44px 52px 72px;}
@@ -289,6 +290,7 @@ header{position:relative;}
   .src{position:static;max-width:none;text-align:center;margin-bottom:6px;}
   .paper{margin:10px 16px 0;}
   .list-head.r7,.row.r7{grid-template-columns:38px 1fr 30px 30px 30px 50px;}
+  .list-head.r6,.row.r6{grid-template-columns:38px 1fr 30px 30px 30px 50px;}
   .list-head.r7 .h-dots,.row.r7 .dots{display:none;}
   .fgrid{grid-template-columns:1fr;}
   .hrow.r7{grid-template-columns:1fr 48px 44px 64px;}

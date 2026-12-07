@@ -208,6 +208,9 @@ const C_LV=mkLevels(F.courageLevels,[30,25,20,15,10]);
 const S_LV=mkLevels(F.outputLevels,[45,20,20,8,7]);
 function pickLevel(LV,u){for(let i=0;i<5;i++)if(u<LV.cum[i])return i+1;return 5;}
 const C_CURVE=mkCurve(F.courageCurve,[[1,5],[TOTAL_PLAYERS,0]]);
+const RATING_JIT=Math.max(0,Math.min(1,F.ratingLuck==null?0.3:+F.ratingLuck));
+const CO_SWING=Math.max(0,Math.min(1,F.courageOutputSwing==null?0.5:+F.courageOutputSwing));
+const STR_TILT=Math.max(0,Math.min(0.5,F.strengthTilt==null?0.12:+F.strengthTilt));
 const S_CURVE=mkCurve(F.shippingCurve,[[1,3],[TOTAL_PLAYERS,0]]);
 function curveAt(C,rank){
   if(rank<=C[0][0])return C[0][1];
@@ -252,9 +255,14 @@ function ghostParams(id){
   const boost=Math.max(1.25,+P.heaterBoost||1.25);
   const eHeat=1+(1-pEp)*(+P.heaterRate||0)*((1.25+boost)/2-1);
   const epCorr=1/(1-pEp*(1-eDepth));
+  const epCorrCO=1/(1-pEp*(1-eDepth)*CO_SWING);
   const corr=epCorr/eHeat;
-  return GP_CACHE[id]={P,mean,L,p,q,pEp,boost,corr,epCorr,shape:SHAPES[P.shape]||SHAPES.steady,
-    cWeek:Math.max(0,curveAt(C_CURVE,id+1)),sWeek:Math.max(0,curveAt(S_CURVE,id+1))};
+  // strengths: each ghost leans a little toward courage or toward output
+  // (+a on one, -a on the other), so its overall level and rank stay put
+  const tilt=(rngFor("str|"+id)()*2-1)*STR_TILT;
+  const ro=rngFor("cnt|"+id);
+  return GP_CACHE[id]={P,mean,L,p,q,pEp,boost,corr,epCorr,shape:SHAPES[P.shape]||SHAPES.steady,tilt,cOff:ro(),sOff:ro(),epCorrCO,
+    cWeek:Math.max(0,curveAt(C_CURVE,id+1)*(1+tilt)),sWeek:Math.max(0,curveAt(S_CURVE,id+1)*(1-tilt))};
 }
 function vnoise(key,di,wl){
   wl=Math.max(1,wl);
@@ -282,6 +290,14 @@ function poisson(lambda,r){
   do{k++;p*=r();}while(p>L&&k<50);
   return k-1;
 }
+/* how many acts on day di: a running total that carries the rounding from day
+   to day, so the week lands on the ghost's level; dayMult (form, bad days)
+   still moves the day itself */
+function steadyCount(base,dayMult,di,off){
+  if(!(base>0))return 0;
+  const before=off+di*base;
+  return Math.max(0,Math.floor(before+base*dayMult)-Math.floor(before));
+}
 function ghostDayDetail(id,ds){
   const G=ghostParams(id),P=G.P,di=dayIndex(ds);
   const form=vnoise("f|"+id,di,(+P.formWeeks||4)*7)*(+P.formAmp||0);
@@ -301,12 +317,17 @@ function ghostDayDetail(id,ds){
   // courage acts + output items: daily Poisson counts around weekly points/7
   // (÷ the mean rating), each rated 1–5, sharing form and episodes.
   const cr=rngFor("cs|"+id+"|"+ds);
-  const dayMult=(1+form)*(ep?ep.depth*G.epCorr:G.epCorr);
-  const nC=poisson(G.cWeek/7/C_LV.mean*dayMult,cr);
-  const nS=poisson(G.sWeek/7/S_LV.mean*dayMult,cr);
+  const dayMult=(1+form*CO_SWING)*(ep?1-(1-ep.depth)*CO_SWING:1)*G.epCorrCO;   // form and bad days, softened for courage/output
+  // steady counts: the expected number, rounded up or down at random (a
+  // ghost's week stays close to its level; ratings and form give the spread)
+  const nC=steadyCount(G.cWeek/7/C_LV.mean,dayMult,di,G.cOff);
+  const nS=steadyCount(G.sWeek/7/S_LV.mean,dayMult,di,G.sOff);
   const cActs=[],sActs=[];
-  for(let i=0;i<nC;i++)cActs.push({lv:pickLevel(C_LV,cr()),t:cr()});
-  for(let i=0;i<nS;i++)sActs.push({lv:pickLevel(S_LV,cr()),t:cr()});
+  // ratings: spread evenly over the weeks (a low-discrepancy walk per ghost),
+  // so a ghost's mix of 1s..5s holds week to week; RATING_JIT adds luck
+  const off=rngFor("lv|"+id)(),lvU=(i,k)=>{const x=off+di*0.6180339887+i*0.4142135624+k*0.5+RATING_JIT*(cr()-0.5);return x-Math.floor(x);};
+  for(let i=0;i<nC;i++)cActs.push({lv:pickLevel(C_LV,lvU(i,0)),t:cr()});
+  for(let i=0;i<nS;i++)sActs.push({lv:pickLevel(S_LV,lvU(i,1)),t:cr()});
   const courage=capC(cActs.reduce((a,x)=>a+x.lv,0));
   const shipping=sActs.reduce((a,x)=>a+x.lv,0);
   return {value,raw:x,ep,heater:heat>1,form,streak,courage,shipping,cActs,sActs};
@@ -342,8 +363,15 @@ const K_PICK=Math.max(1,Math.min(7,Math.round(CFG.pickDays==null?5:+CFG.pickDays
 function hoursMarks(sum,K){if(!K)return 0;return Math.min(SUBJ.hours.max,Math.round(sum/K/SUBJ.hours.fullDay*SUBJ.hours.max));}
 function dayMarks(h){return hoursMarks(h,1)}
 /* courage / output: weekly points (courage already capped per day) → marks */
-function courageMarks(p){return Math.min(SUBJ.courage.max,Math.round(p/SUBJ.courage.full*SUBJ.courage.max));}
-function shippingMarks(p){return Math.min(SUBJ.shipping.max,Math.round(p/SUBJ.shipping.full*SUBJ.shipping.max));}
+/* courage and output targets scale with the days that count: 50 courage /
+   25 output for a full week of K_PICK drawn days, so 10 / 5 per counted day.
+   K = counted days (a short week, e.g. the season's first, or 1 for a day). */
+const subjFull=(S,K)=>S.full*(K==null?K_PICK:K)/K_PICK;
+function courageMarks(p,K){const f=subjFull(SUBJ.courage,K);return f>0?Math.min(SUBJ.courage.max,Math.round(p/f*SUBJ.courage.max)):0;}
+function shippingMarks(p,K){const f=subjFull(SUBJ.shipping,K);return f>0?Math.min(SUBJ.shipping.max,Math.round(p/f*SUBJ.shipping.max)):0;}
+const courageFull=K=>subjFull(SUBJ.courage,K),outputFull=K=>subjFull(SUBJ.shipping,K);
+/* one day's paper out of 360: hours, courage and output marks for that day */
+function dayPaper(h,c,s){const hm=hoursMarks(h,1),cm=courageMarks(c,1),sm=shippingMarks(s,1);return {hm,cm,sm,marks:hm+cm+sm};}
 
 /* ===========================================================================
    DAYS, WEEKS, THE DRAW
@@ -382,7 +410,7 @@ function weekResults(ws,catKey){
   const n=game.filter(Boolean).length,K=Math.min(K_PICK,n);
   const mk=(id,me,vals,cour,ship,dr)=>{
     let score=0,total=0;vals.forEach((v,i)=>{total+=v;if(dr.has(dates[i]))score+=v;});
-    const hm=hoursMarks(score,K),cm=courageMarks(cour),sm=shippingMarks(ship);
+    const hm=hoursMarks(score,K),cm=courageMarks(cour,K),sm=shippingMarks(ship,K);
     const expH=n?total*K/n:0;
     return {id,me,name:me?(CFG.myName||"You"):nameOf(id),vals,drawn:dr,score,total,
       courage:cour,shipping:ship,hm,cm,sm,marks:hm+cm+sm,expH,expMarks:hoursMarks(expH,K)+cm+sm};
@@ -398,15 +426,16 @@ function weekResults(ws,catKey){
   sortRows(rows,"marks","score");
   return {ws,dates,game,n,K,rows,me:rows.find(r=>r.me)};
 }
-/* one day's game (hours only) */
+/* one day's game: a paper out of 360 (hours + courage + output that day) */
 function dayResults(ds,catKey,now){
   const rows=[];
   for(let id=0;id<TOTAL_PLAYERS;id++){
     const g=ghostSeen(id,ds,now);
-    rows.push({id,me:false,name:nameOf(id),v:g.h,c:g.c,s:g.s});
+    rows.push(Object.assign({id,me:false,name:nameOf(id),v:g.h,c:g.c,s:g.s},dayPaper(g.h,g.c,g.s)));
   }
-  rows.push({id:-1,me:true,name:CFG.myName||"You",v:mySessions(ds,catKey),c:myCourage(ds),s:myShipping(ds)});
-  sortRows(rows,"v");
+  const h=mySessions(ds,catKey),c=myCourage(ds),sh=myShipping(ds);
+  rows.push(Object.assign({id:-1,me:true,name:CFG.myName||"You",v:h,c,s:sh},dayPaper(h,c,sh)));
+  sortRows(rows,"marks","v");
   return rows;
 }
 function fracSum(sortedVals,k){
@@ -429,7 +458,7 @@ function weekProjection(ws,now){
   for(let id=0;id<TOTAL_PLAYERS;id++){
     let t=0,c=0,s=0;
     for(const ds of el){const v=ghostSeen(id,ds,now);t+=v.h;c+=v.c;s+=v.s;}
-    const exp=hoursMarks(t/e,1)+courageMarks(c)+shippingMarks(s);
+    const exp=hoursMarks(t/e,1)+courageMarks(c,K)+shippingMarks(s,K);
     g.push({id,t,c,s,exp});
   }
   const my=el.map(ds=>mySessions(ds,null));
@@ -437,12 +466,12 @@ function weekProjection(ws,now){
   const myC=el.reduce((a,ds)=>a+myCourage(ds),0),myS=el.reduce((a,ds)=>a+myShipping(ds),0);
   const asc=my.slice().sort((a,b)=>a-b),desc=asc.slice().reverse();
   const loH=kE?fracSum(asc,kE)/kE:0,hiH=kE?fracSum(desc,kE)/kE:0,midH=myTot/e;
-  const cs=courageMarks(myC)+shippingMarks(myS);
+  const cs=courageMarks(myC,K)+shippingMarks(myS,K);
   const lo=hoursMarks(loH,1)+cs,hi=hoursMarks(hiH,1)+cs,mid=hoursMarks(midH,1)+cs;
   const rankAt=x=>1+g.filter(v=>v.exp>x).length;
   const sortedExp=g.map(v=>v.exp).sort((a,b)=>b-a);
   return {n,K,e,el,lo,hi,mid,best:rankAt(hi),worst:rankAt(lo),exp:rankAt(mid),
-    myTot,myAvg:myTot/e,myC,myS,hmMid:hoursMarks(midH,1),cm:courageMarks(myC),sm:shippingMarks(myS),
+    myTot,myAvg:myTot/e,myC,myS,hmMid:hoursMarks(midH,1),cm:courageMarks(myC,K),sm:shippingMarks(myS,K),
     tenth:sortedExp[9]||0,g};
 }
 
@@ -585,6 +614,11 @@ function runFastTests(){
   if(K_PICK===5&&SUBJ.hours.fullDay===14&&SUBJ.hours.max===120)eq(hoursMarks(70,5),120,"70h on 5 drawn days = 120");
   if(SUBJ.courage.full===50&&SUBJ.courage.max===120)eq(courageMarks(30),72,"30 courage points = 72");
   if(SUBJ.shipping.full===25&&SUBJ.shipping.max===120)eq(shippingMarks(20),96,"20 output points = 96");
+  // a day / a short week: targets scale with the counted days
+  eq(courageMarks(SUBJ.courage.full/K_PICK,1),SUBJ.courage.max,"one day: full courage = weekly full / pickDays");
+  eq(shippingMarks(SUBJ.shipping.full/K_PICK,1),SUBJ.shipping.max,"one day: full output = weekly full / pickDays");
+  eq(courageMarks(SUBJ.courage.full/K_PICK,2),SUBJ.courage.max/2,"two counted days: half the target is half marks");
+  {const p=dayPaper(SUBJ.hours.fullDay,SUBJ.courage.full/K_PICK,SUBJ.shipping.full/K_PICK);eq(p.marks,PAPER_MAX,"a perfect day = full paper");}
   eq(levelSum("5 3 1"),9,"levels sum");eq(levelsOf("5, 7, 0, 2").join(),"5,2","only ratings 1–5 are kept");
   eq(PAPER_MAX,SUBJ.hours.max+SUBJ.courage.max+SUBJ.shipping.max,"paper total");
   // curve
@@ -649,7 +683,7 @@ return {
   // engine
   ghostDay,ghostDetail,ghostDayDetail,ghostSeen,ghostMean,ghostParams,curveMean,drawFor,
   weekResults,dayResults,weekProjection,catSplit,splitDays,prevWeekDays,
-  hoursMarks,dayMarks,courageMarks,shippingMarks,
+  hoursMarks,dayMarks,courageMarks,shippingMarks,dayPaper,courageFull,outputFull,
   // entries
   checkEntry,newEntryId,stampNow,describeEntry,MAX_LV,
   runFastTests,
