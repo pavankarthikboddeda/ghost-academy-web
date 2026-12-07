@@ -264,17 +264,17 @@ function renderToday(){
   if(!GA.isGameDay(selDay)){
     body.innerHTML=html+`<div class="empty">Holiday — no game today.</div>`+logList;bindDayNav();bindEntryActions(body);return;
   }
-  const rows=GA.dayResults(selDay,null),me=rows.find(r=>r.me);
+  const rows=GA.dayResults(selDay,null,new Date()),me=rows.find(r=>r.me);
   const ghosts=rows.filter(r=>!r.me);
   const tenth=ghosts[9]?ghosts[9].v:0;
-  const lctx=GA.leakCtx(),live=lctx.today===selDay;
+  const now=new Date(),live=!GA.isDayOver(selDay,now);
   let gap;
   if(me.rank<=10){const below=rows[me.rank];gap=`<div class="gap">In the top 10. Cushion over #${me.rank+1}: <b>${below?fmtH(me.v-below.v):"—"}</b>h.</div>`;}
   else gap=`<div class="gap behind"><b>${fmtH(Math.max(0,tenth-me.v))}</b>h more for the top 10 today (#10 ${live?"is on":"posted"} ${tenth}).</div>`;
   const extra=[];
   if(me.c)extra.push(pts(me.c)+" courage"+(GA.myCourageRaw(selDay)>me.c?` (${GA.myCourageRaw(selDay)} logged, daily cap ${GA.C_CAP})`:""));
   if(me.s)extra.push(pts(me.s)+" output");
-  html+=`<div class="period"><div class="meta">${live?`<span class="badge live">LIVE</span> <span class="live-dot"></span>ghosts ${Math.round(lctx.frac*100)}% posted`:`<span class="badge final">FINAL</span> day result`}</div></div>`;
+  html+=`<div class="period"><div class="meta">${live?`<span class="badge live">LIVE</span> <span class="live-dot"></span>ghosts ${Math.round(GA.postedShare(selDay,now)*100)}% posted · final at ${GA.fmtClock(GA.LATEST_END)}`:`<span class="badge final">FINAL</span> day result`}</div></div>`;
   html+=`<div class="you-card"><div class="you-rank">#${me.rank}<small>OF ${rows.length}</small></div>
     <div class="you-mid"><div class="name">${esc(me.name)}</div>${gap}${extra.length?`<div class="gap">Also today: <b>${extra.join(" · ")}</b> (they count toward the week).</div>`:""}</div>
     <div class="you-total"><div class="n">${fmtH(me.v)}</div><div class="lbl">hours · ${GA.dayMarks(me.v)} marks</div></div></div>`;
@@ -303,7 +303,7 @@ function renderWeek(){
   const vis=CFG.weeklyVisibility||"band";
   const dates=GA.weekDates(W.ws),my=dates.map(ds=>GA.isGameDay(ds)?GA.mySessions(ds,null):0);
   let html=`<div class="period"><div class="range">${fmtD(W.start)} – ${fmtD(W.end)} ${W.end.getFullYear()}</div>
-    <div class="meta"><span class="badge live">LIVE</span> <span class="live-dot"></span>sealed · hours on ${GA.K_PICK} of 7 days drawn at week end · results ${fmtDs(GA.ymd(GA.addDays(W.end,1)))}</div></div>`;
+    <div class="meta"><span class="badge live">LIVE</span> <span class="live-dot"></span>sealed · hours on ${GA.K_PICK} of 7 days drawn at week end · results ${resultsAt(W.end)}</div></div>`;
   html+=dayCells(dates,my,null,{live:true});
   const pr=GA.weekProjection(W.ws);
   if(!pr){body.innerHTML=html+`<div class="empty">No game days played yet this week.</div>`;return;}
@@ -342,28 +342,14 @@ function renderWeek(){
    RESULTS (finished weeks)
    =========================================================================== */
 let selWeek=null;
-function upsets(R){
-  const pool=R.rows.filter(r=>!r.me&&Math.min(r.rank,r.expRank)<=15&&Math.abs(r.rank-r.expRank)>=2&&r.total>0);
-  const reason=(r,falling)=>{
-    const d=R.dates,notDrawn=[],drawn=[];
-    d.forEach((ds,i)=>{if(!R.game[i])return;(r.drawn.has(ds)?drawn:notDrawn).push({ds,v:r.vals[i]});});
-    const mx=a=>a.reduce((b,x)=>!b||x.v>b.v?x:b,null),mn=a=>a.reduce((b,x)=>!b||x.v<b.v?x:b,null);
-    if(falling){const b=mx(notDrawn),w=mn(drawn);
-      if(b&&w&&b.v-(mx(drawn)||{v:0}).v>=0)return `their ${b.v}h ${GA.dowOf(b.ds)} wasn't drawn`;
-      return w?`a ${w.v}h ${GA.dowOf(w.ds)} got drawn`:"";}
-    const w=mn(notDrawn);return w?`their ${w.v}h ${GA.dowOf(w.ds)} wasn't drawn`:"all their big days got drawn";
-  };
-  const fall=pool.filter(r=>r.rank>r.expRank).sort((a,b)=>(b.rank-b.expRank)-(a.rank-a.expRank)).slice(0,2);
-  const rise=pool.filter(r=>r.rank<r.expRank).sort((a,b)=>(b.expRank-b.rank)-(a.expRank-a.rank)).slice(0,2);
-  return fall.map(r=>`<div><span class="down">▼ ${r.rank-r.expRank}</span> <b>${esc(r.name)}</b> fell from P${r.expRank} to P${r.rank} — ${reason(r,true)}.</div>`)
-    .concat(rise.map(r=>`<div><span class="up">▲ ${r.expRank-r.rank}</span> <b>${esc(r.name)}</b> rose from P${r.expRank} to P${r.rank} — ${reason(r,false)}.</div>`)).join("");
-}
+/* when a week ending on `end` goes final: the latest ghost window closing (Mon 4AM) */
+function resultsAt(end){return fmtDs(GA.ymd(GA.addDays(end,Math.floor(GA.LATEST_END/24))))+" at "+GA.fmtClock(GA.LATEST_END);}
 function renderResults(){
   const body=$("#resultsBody"),FW=GA.FINAL_WEEKS;
   if(!FW.length){
     const WL=GA.WEEK_LIST;
-    const first=WL.length?GA.ymd(GA.addDays(WL[0].end,1)):GA.ymd(GA.addDays(GA.mondayOf(GA.SEASON),7));
-    body.innerHTML=`<div class="empty">No results yet. The first draw is revealed on ${fmtDs(first)}.</div>`;return;
+    const lastEnd=WL.length?WL[0].end:GA.addDays(GA.mondayOf(GA.SEASON),6);
+    body.innerHTML=`<div class="empty">No results yet. The first draw is revealed on ${resultsAt(lastEnd)}.</div>`;return;
   }
   if(selWeek==null||selWeek>FW.length-1)selWeek=FW.length-1;
   const W=FW[selWeek],R=GA.weekResults(W.ws,null),me=R.me;
@@ -381,8 +367,6 @@ function renderResults(){
   html+=paper({m:me.hm,d:`${fmtH(me.score)}h on drawn days`},{m:me.cm,d:`${pts(me.courage)} of ${SUBJ.courage.full}`},{m:me.sm,d:`${pts(me.shipping)} of ${SUBJ.shipping.full}`});
   html+=`<div class="section-title">Your draw (hours)</div>`+dayCells(R.dates,me.vals,me.drawn);
   html+=catSplitHtml(R.dates,me.drawn,false);
-  const reel=upsets(R);
-  if(reel)html+=`<div class="section-title">Upsets</div><div class="reel">${reel}</div>`;
   html+=`<div class="list-head r7"><span class="r-num">Rank</span><span>Name</span><span class="h-dots">Drawn</span><span class="sc" title="Hours marks">H</span><span class="sc" title="Courage marks">C</span><span class="sc" title="Output marks">O</span><span class="r-num">Total</span></div>
     <div class="list" id="resList">${R.rows.map(r=>{
       const c=["row","r7"];if(r.me)c.push("you");if(r.rank<=3)c.push("top3");if(!r.me&&GA.isGhosted(r.id))c.push("ghosted");
@@ -410,7 +394,7 @@ function renderRecord(){
     return {W,R,me:R.me,tenth:g[9]?g[9].marks:0};});
   let dTop=0,dPlayed=0;
   for(let d=new Date(GA.SEASON);d<=GA.ASOF;d=GA.addDays(d,1)){
-    const s=GA.ymd(d);if(!GA.isGameDay(s)||(s===GA.TODAY_S&&!CFG.asOfDate))continue;
+    const s=GA.ymd(d);if(!GA.isGameDay(s)||!GA.isDayOver(s))continue;
     dPlayed++;const rows=GA.dayResults(s,cat);if(rows.find(r=>r.me).rank<=10)dTop++;
   }
   const weekMap={},catTotals={};GA.CAT_ORDER.forEach(c=>catTotals[c]=0);
@@ -602,7 +586,11 @@ function showTab(which){
   });
   RENDER[which]();
 }
-function rerender(){GA.refreshClock();RENDER[currentTab]();}
+function rerender(){
+  const was=GA.TODAY_S;GA.refreshClock();
+  if(GA.TODAY_S!==was&&selDay===was)selDay=GA.TODAY_S;     // a new game day started (4AM)
+  RENDER[currentTab]();
+}
 async function init(){
   TABS.forEach(t=>$("#tab-"+t).addEventListener("click",()=>showTab(t)));
   $("#logBtn").onclick=()=>openForm(null);

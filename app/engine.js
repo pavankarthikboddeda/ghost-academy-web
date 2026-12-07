@@ -92,33 +92,56 @@ function nameOf(id){return ROSTER_NAME[id]||("Player "+id)}
 const SEASON_S=CFG.seasonStart||ymd(new Date());
 const SEASON=parseYmd(SEASON_S);
 const HOL=new Set(DB.holidays||[]);
-let ASOF,TODAY_S,WEEK_LIST,FINAL_WEEKS;
+let ASOF,TODAY_S,WEEK_LIST,FINAL_WEEKS,CLOCK_NOW;
+/* the game day runs dayStartHour -> dayStartHour (4AM -> 4AM): before 4AM it's
+   still the previous date, so after-midnight work belongs to the day before */
+const DAY_START=Math.max(0,Math.min(12,CFG.dayStartHour==null?4:+CFG.dayStartHour));
+function gameDate(now){return ymd(new Date((now||new Date()).getTime()-DAY_START*3600000));}
 function refreshClock(now){
   now=now||new Date();
-  ASOF=CFG.asOfDate?parseYmd(CFG.asOfDate):parseYmd(ymd(now));
+  CLOCK_NOW=now;ASOF=CFG.asOfDate?parseYmd(CFG.asOfDate):parseYmd(gameDate(now));
   TODAY_S=ymd(ASOF);
   WEEK_LIST=buildWeeks();FINAL_WEEKS=WEEK_LIST.filter(w=>w.final);
 }
 
-/* ---- daytime "leak": ghosts reveal today's numbers gradually ---- */
-const LEAK_START=CFG.leakStartHour==null?9:+CFG.leakStartHour;
-const LEAK_END=CFG.leakEndHour==null?21:+CFG.leakEndHour;
-function dayFraction(now,start,end){
-  if(start==null)start=LEAK_START;if(end==null)end=LEAK_END;
-  const h=now.getHours()+now.getMinutes()/60+now.getSeconds()/3600;
-  const f=(h-start)/(end-start);
-  return f<=0?0:(f>=1?1:f);
-}
+/* ---- quarter-hour reveal: what part of a full day has been posted ---- */
 function leak(full,f){
   if(f>=1)return full;
   if(f<=0)return 0;
   return Math.floor(full*4*f+1e-9)/4;        // revealed in quarter-hour steps
 }
-function leakCtx(){
-  if(CFG.asOfDate)return {today:null,frac:1};
-  const now=new Date();
-  return {today:ymd(now),frac:dayFraction(now)};
+/* ---- when ghosts work: a per-ghost day window, all stateless ----
+   chronotype u: 0 = early bird (early start, early finish), 1 = night owl.
+   Hours above 24 are the next morning (28 = 4AM). shape < 1 front-loads the
+   day, > 1 back-loads it. */
+const RW=Object.assign({startEarliest:6,startLatest:11,endEarliest:18,endLatest:28,shapeMin:0.6,shapeMax:1.7},F.revealWindow||{});
+const LATEST_END=Math.min(24+DAY_START,Math.max(+RW.endLatest,+RW.startLatest+1));   // ghosts finish by the end of the game day
+const WIN_CACHE={};
+function ghostWindow(id){
+  if(WIN_CACHE[id])return WIN_CACHE[id];
+  const r=rngFor("tod|"+id);
+  const u=r(),js=(r()-0.5)*0.3,je=(r()-0.5)*0.3,sp=r();
+  const lerp=(a,b,t)=>a+(b-a)*Math.min(1,Math.max(0,t));
+  const start=lerp(+RW.startEarliest,+RW.startLatest,u+js);
+  const end=Math.min(LATEST_END,Math.max(start+1,lerp(+RW.endEarliest,LATEST_END,u+je)));
+  const lo=Math.log(+RW.shapeMin),hi=Math.log(+RW.shapeMax);
+  return WIN_CACHE[id]={start,end,shape:Math.exp(lo+(hi-lo)*sp)};
 }
+/* hours since 00:00 of date ds (can exceed 24: 26 = 2AM the next day) */
+function hoursInto(ds,now){const[y,m,d]=ds.split("-").map(Number);return ((now||new Date())-new Date(y,m-1,d,0,0,0))/3600000;}
+/* fraction of ghost id's day ds posted at time now (1 = all of it) */
+function ghostFrac(id,ds,now){
+  if(CFG.asOfDate)return parseYmd(ds)<=ASOF?1:0;      // a snapshot shows full days
+  const W=ghostWindow(id),t=hoursInto(ds,now);
+  if(t<=W.start)return 0;if(t>=W.end)return 1;
+  return Math.pow((t-W.start)/(W.end-W.start),W.shape);
+}
+/* a day is final for everyone once the latest ghost window has closed */
+function isDayOver(ds,now){
+  if(CFG.asOfDate)return parseYmd(ds)<=ASOF;
+  return hoursInto(ds,now)>=LATEST_END;
+}
+function fmtClock(h){const hh=((Math.floor(h)%24)+24)%24,mm=Math.round((h-Math.floor(h))*60);const ap=hh<12?"AM":"PM",h12=hh%12||12;return h12+(mm?":"+String(mm).padStart(2,"0"):"")+ap;}
 
 /* ---- categories: sub (what you pick) -> main, with aliases merged ---- */
 const normCat=s=>String(s==null?"":s).trim().replace(/\s+/g," ").toLowerCase();
@@ -296,13 +319,19 @@ function ghostDetail(id,ds){
   return v;
 }
 function ghostDay(id,ds){return ghostDetail(id,ds).value}
-/* today's numbers as revealed so far (hours leak in quarters, acts one by one) */
-function ghostSeen(id,ds,ctx){
-  const d=ghostDetail(id,ds);
-  if(!(ctx&&ctx.today&&ds===ctx.today))return {h:d.value,c:d.courage,s:d.shipping};
-  const f=ctx.frac;
+/* a ghost's day as posted at time now (hours in quarters, acts one by one,
+   each inside the ghost's own work window) */
+function ghostSeen(id,ds,now){
+  const d=ghostDetail(id,ds),f=ghostFrac(id,ds,now);
+  if(f>=1)return {h:d.value,c:d.courage,s:d.shipping};
   const seen=a=>a.reduce((s,x)=>s+(x.t<=f?x.lv:0),0);
   return {h:leak(d.value,f),c:capC(seen(d.cActs)),s:seen(d.sActs)};
+}
+/* share of all ghost hours for day ds already posted at now */
+function postedShare(ds,now){
+  let s=0,f=0;
+  for(let id=0;id<TOTAL_PLAYERS;id++){f+=ghostDay(id,ds);s+=ghostSeen(id,ds,now).h;}
+  return f?s/f:1;
 }
 function isGhosted(id){return ghostMean(id)<4}
 
@@ -337,7 +366,7 @@ function buildWeeks(){
     const start=addDays(w0,7*k);
     if(start>ASOF)break;
     const end=addDays(start,6);
-    weeks.push({ws:ymd(start),start,end,final:ASOF>end,live:start<=ASOF&&ASOF<=end,
+    weeks.push({ws:ymd(start),start,end,final:CFG.asOfDate?ASOF>end:isDayOver(ymd(end),CLOCK_NOW),live:start<=ASOF&&ASOF<=end,
       title:"Week of "+start.toLocaleDateString(undefined,{day:"numeric",month:"short"})});
   }
   return weeks;
@@ -370,10 +399,10 @@ function weekResults(ws,catKey){
   return {ws,dates,game,n,K,rows,me:rows.find(r=>r.me)};
 }
 /* one day's game (hours only) */
-function dayResults(ds,catKey){
-  const ctx=leakCtx(),rows=[];
+function dayResults(ds,catKey,now){
+  const rows=[];
   for(let id=0;id<TOTAL_PLAYERS;id++){
-    const g=ghostSeen(id,ds,ctx);
+    const g=ghostSeen(id,ds,now);
     rows.push({id,me:false,name:nameOf(id),v:g.h,c:g.c,s:g.s});
   }
   rows.push({id:-1,me:true,name:CFG.myName||"You",v:mySessions(ds,catKey),c:myCourage(ds),s:myShipping(ds)});
@@ -390,8 +419,8 @@ function fracSum(sortedVals,k){
    your worst / best draw of the days so far (hours) + courage + shipping so
    far, against every ghost's expected hours marks + their courage + shipping
    so far. */
-function weekProjection(ws){
-  const ctx=leakCtx(),dates=weekDates(ws);
+function weekProjection(ws,now){
+  const dates=weekDates(ws);
   const n=dates.filter(isGameDay).length,K=Math.min(K_PICK,n);
   const el=dates.filter(ds=>isGameDay(ds)&&parseYmd(ds)<=ASOF),e=el.length;
   if(!e||!n)return null;
@@ -399,7 +428,7 @@ function weekProjection(ws){
   const g=[];
   for(let id=0;id<TOTAL_PLAYERS;id++){
     let t=0,c=0,s=0;
-    for(const ds of el){const v=ghostSeen(id,ds,ctx);t+=v.h;c+=v.c;s+=v.s;}
+    for(const ds of el){const v=ghostSeen(id,ds,now);t+=v.h;c+=v.c;s+=v.s;}
     const exp=hoursMarks(t/e,1)+courageMarks(c)+shippingMarks(s);
     g.push({id,t,c,s,exp});
   }
@@ -507,15 +536,42 @@ function makeTester(label){
 }
 function runFastTests(){
   const T=makeTester("Ghost Academy self-tests");const {ok,eq}=T;
-  // leak
-  const at=h=>({getHours:()=>Math.floor(h),getMinutes:()=>Math.round((h%1)*60),getSeconds:()=>0});
-  const fr=h=>dayFraction(at(h),9,21);
-  eq(fr(8),0,"frac 8AM=0");eq(fr(12),0.25,"frac 12=.25");eq(fr(15),0.5,"frac 3PM=.5");eq(fr(23),1,"frac 11PM=1");
-  [[8,0],[9,0],[11,1],[13,2],[15,3],[17,4],[19,5],[21,6],[23,6]].forEach(p=>eq(leak(6,fr(p[0])),p[1],"leak6 @"+p[0]+":00"));
-  for(let N=0;N<=MAXD;N++){
-    let prev=-1,good=true;
-    for(let h=8;h<=22;h+=0.5){const v=leak(N,fr(h));if(v<prev||v<0||v>N||!Number.isInteger(v*4))good=false;prev=v;}
-    ok(good,"leak quarter-steps+monotonic+bounded N="+N);
+  // leak: quarter steps, monotonic, bounded
+  {let good=true;
+   for(let N=0;N<=MAXD&&good;N+=0.25){let prev=-1;for(let f=0;f<=1.0001;f+=0.02){const v=leak(N,f);if(v<prev||v<0||v>N+1e-9||!Number.isInteger(v*4))good=false;prev=v;}}
+   ok(good,"leak quarter-steps+monotonic+bounded for all N");}
+  // game day runs dayStartHour -> dayStartHour
+  eq(gameDate(new Date(2026,9,2,DAY_START,0,0)),"2026-10-02","at dayStartHour the new day begins");
+  eq(gameDate(new Date(2026,9,2,Math.max(0,DAY_START-1),59,0)),DAY_START>0?"2026-10-01":"2026-10-02","just before dayStartHour it's still the previous day");
+  eq(gameDate(new Date(2026,9,1,23,30,0)),"2026-10-01","late night belongs to the same day");
+  ok(LATEST_END<=24+DAY_START,"ghosts finish posting by the end of the game day");
+  // time-of-day windows (skipped for an asOfDate snapshot, where every day is full)
+  if(!CFG.asOfDate){
+    const ds="2026-10-14",[y,m,d]=ds.split("-").map(Number);
+    const at=h=>new Date(new Date(y,m-1,d,0,0,0).getTime()+h*3600000);
+    let inside=true,mono=true,ends=true,quarter=true,cmono=true,owls=0,birds=0;
+    for(let id=0;id<TOTAL_PLAYERS;id++){
+      const W=ghostWindow(id);
+      if(W.start<RW.startEarliest-1e-9||W.start>RW.startLatest+1e-9||W.end>LATEST_END+1e-9||W.end<=W.start)inside=false;
+      if(W.end>24)owls++;if(W.start<8)birds++;
+      let prev=-1,pc=-1;
+      for(let h=0;h<=LATEST_END+1;h+=0.5){
+        const f=ghostFrac(id,ds,at(h));if(f<prev-1e-12)mono=false;prev=f;
+        const g=ghostSeen(id,ds,at(h));if(!Number.isInteger(g.h*4)||g.h>ghostDay(id,ds)+1e-9)quarter=false;
+        if(g.c<pc)cmono=false;pc=g.c;
+      }
+      const g0=ghostSeen(id,ds,at(W.start-0.01)),g1=ghostSeen(id,ds,at(W.end+1/3600)),full=ghostDetail(id,ds);
+      if(g0.h!==0||g0.c!==0||g0.s!==0||g1.h!==full.value||g1.c!==full.courage||g1.s!==full.shipping)ends=false;
+    }
+    ok(inside,"every ghost window sits inside revealWindow");ok(mono,"reveal never goes backwards");ok(cmono,"courage reveals monotonically");
+    ok(ends,"nothing before a ghost starts, everything once it ends");ok(quarter,"shown hours are quarter steps and never above the day");
+    ok(owls>10&&birds>10,"there are both early birds and night owls ("+birds+" / "+owls+")");
+    ok(!isDayOver(ds,at(LATEST_END-0.01))&&isDayOver(ds,at(LATEST_END)),"day is final exactly when the latest window closes");
+    const owl=[...Array(TOTAL_PLAYERS).keys()].find(id=>ghostWindow(id).end>26&&ghostDay(id,ds)>=4);
+    if(owl!=null)ok(ghostFrac(owl,ds,at(25))<1,"a night owl is still posting after midnight");
+    const sh=postedShare(ds,at(14));ok(sh>0&&sh<1,"mid-afternoon: part of the day is posted ("+Math.round(sh*100)+"%)");
+    eq(postedShare(ds,at(LATEST_END)),1,"after the latest window everything is posted");
+    eq(fmtClock(28),"4AM","clock label for 28h");eq(fmtClock(21.5),"9:30PM","clock label 21.5h");
   }
   // marks
   eq(hoursMarks(SUBJ.hours.fullDay*K_PICK,K_PICK),SUBJ.hours.max,"a full day on every drawn day = full hours marks");
@@ -542,11 +598,6 @@ function runFastTests(){
   const second=ids.slice().reverse().map(id=>ds0.slice().reverse().map(ds=>sig(ghostDayDetail(id,ds))).reverse()).reverse();
   ok(JSON.stringify(first)===JSON.stringify(second),"ghost days are order-independent and pure");
   ok(ids.every(id=>ds0.every(ds=>{const d=ghostDayDetail(id,ds);return Number.isInteger(d.value*4)&&d.value>=0&&d.value<=MAXD&&Number.isInteger(d.courage)&&d.courage>=0&&d.courage<=C_CAP&&Number.isInteger(d.shipping)&&d.shipping>=0&&d.cActs.every(a=>a.lv>=1&&a.lv<=5);})),"ghost days bounded, courage within the daily cap, ratings 1–5");
-  // leak of counts: monotonic, full at end of day
-  {const ctx0={today:"2027-01-05",frac:0},ctx1={today:"2027-01-05",frac:1};
-   let mono2=true;for(const id of ids){let pc=-1;for(let f=0;f<=1.0001;f+=0.1){const v=ghostSeen(id,"2027-01-05",{today:"2027-01-05",frac:f}).c;if(v<pc)mono2=false;pc=v;}}
-   ok(mono2,"courage reveals monotonically through the day");
-   ok(ids.every(id=>ghostSeen(id,"2027-01-05",ctx0).c===0&&ghostSeen(id,"2027-01-05",ctx1).c===ghostDetail(id,"2027-01-05").courage),"counts hidden at start, complete at end");}
   // the draw
   const ws0=ymd(mondayOf(parseYmd("2027-01-04")));
   let drawOk=true,stable=true,inWeek=true;
@@ -591,7 +642,7 @@ return {
   refreshClock,get ASOF(){return ASOF},get TODAY_S(){return TODAY_S},get WEEK_LIST(){return WEEK_LIST},get FINAL_WEEKS(){return FINAL_WEEKS},
   SEASON_S,SEASON,HOL,CFG,SUBJ,PAPER_MAX,TOTAL_PLAYERS,K_PICK,MAXD,
   // helpers
-  ymd,parseYmd,addDays,mondayOf,dowOf,r2,nameOf,isGhosted,isGameDay,weekDates,leakCtx,
+  ymd,parseYmd,addDays,mondayOf,dowOf,r2,nameOf,isGhosted,isGameDay,weekDates,gameDate,ghostWindow,ghostFrac,isDayOver,postedShare,fmtClock,LATEST_END,DAY_START,
   canonSub,mainOf,isMapped,SUB_LIST,MAIN_ORDER,
   get CAT_ORDER(){return CAT_ORDER},get CAT_LABEL(){return CAT_LABEL},
   mySessions,myCourage,myCourageRaw,myShipping,levelsOf,levelSum,C_CAP,
