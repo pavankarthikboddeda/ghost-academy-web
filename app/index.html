@@ -12,7 +12,7 @@
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="Ghost Academy" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<meta name="theme-color" content="#2e070d" />
+<meta name="theme-color" content="#0b0807" />
 <link rel="stylesheet" href="style.css" />
 <script src="../config.js"></script>
 <script src="engine.js"></script>
@@ -67,36 +67,11 @@
 
 <div class="scrim" id="scrim" hidden>
   <form class="dialog" id="entryForm" autocomplete="off" novalidate>
-    <h2><span id="formTitle">Log an entry</span><small id="formSub">one line · hours · courage · output</small></h2>
-    <div class="fgrid">
-      <div class="fld"><label for="fDate">Date</label><input type="date" id="fDate" required /><div class="hint" id="hDate"></div></div>
-      <div class="fld"><label for="fHours">Hours</label><input type="number" id="fHours" min="0" max="14" step="0.25" inputmode="decimal" placeholder="0" /><div class="hint" id="hHours"></div></div>
-      <div class="fld full"><label for="fCat">Category (for the hours)</label><input type="text" id="fCat" list="catList" placeholder="Engg, Mumble, Practice…" /><datalist id="catList"></datalist><div class="hint" id="hCat"></div></div>
-
-      <div class="fsec"><span>Courage</span><span id="sCourage">rate each scary act 1–5 · a day counts up to 10</span></div>
-      <div class="fld full">
-        <div class="rate" id="fCourage" data-kind="courage" role="group" aria-label="Courage acts, rated 1 to 5">
-          <span class="radd">add an act</span>
-          <button type="button" data-add="1">1</button><button type="button" data-add="2">2</button><button type="button" data-add="3">3</button><button type="button" data-add="4">4</button><button type="button" data-add="5">5</button>
-          <span class="rlist"></span>
-        </div>
-        <input type="text" id="fCourageWhat" placeholder="what was scary? e.g. posted a sketch, asked for feedback" aria-label="What was scary" />
-        <div class="hint" id="hCourage"></div>
-      </div>
-
-      <div class="fsec"><span>Output</span><span id="sOutput">rate each 1–5</span></div>
-      <div class="fld full">
-        <div class="rate" id="fOutput" data-kind="output" role="group" aria-label="Output items, rated 1 to 5">
-          <span class="radd">add an item</span>
-          <button type="button" data-add="1">1</button><button type="button" data-add="2">2</button><button type="button" data-add="3">3</button><button type="button" data-add="4">4</button><button type="button" data-add="5">5</button>
-          <span class="rlist"></span>
-        </div>
-        <input type="text" id="fOutputWhat" placeholder="what went out? e.g. reel posted, song finished" aria-label="What went out" />
-        <div class="hint" id="hOutput"></div>
-      </div>
-
-      <div class="fld full"><label for="fNote">Note (optional)</label><textarea id="fNote" rows="2" placeholder="anything worth remembering"></textarea></div>
-    </div>
+    <h2><span id="formTitle">Log</span><span class="fmode" id="fMode" role="tablist"><button type="button" data-m="log" role="tab">Log</button><button type="button" data-m="todo" role="tab">To-do</button></span><small id="formSub">⌘↵ saves</small></h2>
+    <div class="flegend" id="fLegend"></div>
+    <div id="fRows"></div>
+    <datalist id="catList"></datalist>
+    <button type="button" class="fadd" id="fAdd">＋ another entry</button>
     <div class="factions">
       <span class="err" id="fErr"></span>
       <button type="button" class="btn-ghost" id="fCancel">Cancel</button>
@@ -105,6 +80,7 @@
   </form>
 </div>
 
+<div class="donebar" id="doneBar" hidden><span id="doneN"></span><button type="button" class="btn-ghost" id="doneClear">Clear</button><button type="button" class="btn-main" id="doneSave">Log it</button></div>
 <div class="toast" id="toast" role="status" hidden></div>
 
 <script src="ui.js"></script>

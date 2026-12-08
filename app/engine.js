@@ -26,7 +26,8 @@ function dowOf(s){return DOW[(parseYmd(s).getDay()+6)%7]}
 function r2(x){return Math.round(x*100)/100}
 
 /* ---- CSV (RFC 4180-ish: quotes, doubled quotes, newlines in quotes) ---- */
-const CSV_COLS=["id","date","hours","category","courage","courage_what","output","output_what","note","logged_at"];
+/* todo=1: a planned item, not counted until it is checked done */
+const CSV_COLS=["id","date","hours","category","courage","courage_what","output","output_what","note","logged_at","todo"];
 function parseCsv(text){
   const rows=[];let row=[],f="",q=false,i=0;
   text=String(text||"").replace(/^﻿/,"");
@@ -45,11 +46,15 @@ function parseCsv(text){
   if(f!==""||row.length){row.push(f);rows.push(row);}
   return rows.filter(r=>!(r.length===1&&r[0]===""));
 }
-/* courage / output are lists of 1–5 ratings, stored as "5 3 1" */
-function levelsOf(v){
-  if(Array.isArray(v))return v.map(Number).filter(n=>Number.isInteger(n)&&n>=1&&n<=5);
-  return String(v==null?"":v).split(/[^0-9]+/).filter(Boolean).map(Number).filter(n=>n>=1&&n<=5);
+/* courage / output: a list of ratings, one per act or item, each 0.25–5 in
+   quarter steps, stored as "5 0.5". Typed lists may use spaces, commas, +. */
+function parseRatings(v){
+  const toks=Array.isArray(v)?v.map(String):String(v==null?"":v).split(/[\s,;+]+/).filter(Boolean);
+  const levels=[],bad=[];
+  for(const t of toks){const n=+t;if(n>0&&n<=5&&Number.isInteger(n*4))levels.push(n);else bad.push(t);}
+  return {levels,bad};
 }
+function levelsOf(v){return parseRatings(v).levels;}
 function levelSum(v){return levelsOf(v).reduce((a,b)=>a+b,0)}
 function csvField(v){const s=v==null?"":String(v);return /[",\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;}
 function entriesFromCsv(text){
@@ -61,12 +66,12 @@ function entriesFromCsv(text){
     return {id:g("id"),date:g("date").trim(),hours:+g("hours")||0,category:g("category").trim(),
       courage:levelsOf(g("courage")),courage_what:g("courage_what"),
       output:levelsOf(g("output")),output_what:g("output_what"),
-      note:g("note"),logged_at:g("logged_at")};
+      note:g("note"),logged_at:g("logged_at"),todo:g("todo").trim()==="1"};
   }).filter(e=>/^\d{4}-\d{2}-\d{2}$/.test(e.date));
 }
 function entriesToCsv(list){
   const sorted=list.slice().sort((a,b)=>a.date.localeCompare(b.date)||String(a.logged_at).localeCompare(String(b.logged_at))||String(a.id).localeCompare(String(b.id)));
-  return CSV_COLS.join(",")+"\n"+sorted.map(e=>CSV_COLS.map(k=>csvField(k==="hours"?r2(+e[k]||0):(k==="courage"||k==="output")?levelsOf(e[k]).join(" "):e[k])).join(",")).join("\n")+(sorted.length?"\n":"");
+  return CSV_COLS.join(",")+"\n"+sorted.map(e=>CSV_COLS.map(k=>csvField(k==="todo"?(e.todo?"1":""):k==="hours"?r2(+e[k]||0):(k==="courage"||k==="output")?levelsOf(e[k]).join(" "):e[k])).join(",")).join("\n")+(sorted.length?"\n":"");
 }
 
 function makeEngine(DB){
@@ -159,9 +164,10 @@ function mainOf(subKey){return SUB_MAIN[subKey]||FALLBACK_MAIN;}
 function isMapped(subKey){return subKey in SUB_MAIN;}
 
 /* ---- your entries -> per-date indexes (rebuilt by setEntries) ---- */
-let ENTRIES=[],MY_BY_DATE={},MY_BY_DATE_CAT={},MY_COUR={},MY_SHIP={},CAT_LABEL={},CAT_ORDER=[];
+let ALL_ROWS=[],TODOS=[],ENTRIES=[],MY_BY_DATE={},MY_BY_DATE_CAT={},MY_COUR={},MY_SHIP={},CAT_LABEL={},CAT_ORDER=[];
 function setEntries(list){
-  ENTRIES=(list||[]).slice();
+  ALL_ROWS=(list||[]).slice();
+  ENTRIES=ALL_ROWS.filter(e=>e&&!e.todo);TODOS=ALL_ROWS.filter(e=>e&&e.todo);
   MY_BY_DATE={};MY_BY_DATE_CAT={};MY_COUR={};MY_SHIP={};CAT_LABEL={};CAT_ORDER=[];
   const sorted=ENTRIES.slice().sort((a,b)=>a.date.localeCompare(b.date));
   for(const e of sorted){
@@ -204,8 +210,22 @@ const CURVE=mkCurve(F.curve,[[1,12],[TOTAL_PLAYERS,0]]);
 /* rating mix (weights for 1..5) of a ghost's courage acts and output items */
 function mkLevels(w,fb){w=(w&&w.length===5?w:fb).map(x=>Math.max(0,+x||0));const t=w.reduce((a,b)=>a+b,0)||1;
   const p=w.map(x=>x/t);let acc=0;const cum=p.map(x=>acc+=x);return {cum,mean:p.reduce((a,x,i)=>a+x*(i+1),0)};}
-const C_LV=mkLevels(F.courageLevels,[30,25,20,15,10]);
-const S_LV=mkLevels(F.outputLevels,[45,20,20,8,7]);
+/* courageLevels / outputLevels: one mix [w1..w5] for everyone, or a table
+   [[rank,[w1..w5]],...] interpolated by rank (top players do bigger things) */
+function levelsTable(t,fb){
+  if(!(t&&t.length&&Array.isArray(t[0])&&Array.isArray(t[0][1])))return null;
+  return t.map(r=>[+r[0],r[1].map(x=>Math.max(0,+x||0))]).sort((a,b)=>a[0]-b[0]);
+}
+function levelsAt(T,flat,rank){
+  if(!T)return flat;
+  let w=T[T.length-1][1];
+  if(rank<=T[0][0])w=T[0][1];
+  else for(let i=1;i<T.length;i++){const[a,wa]=T[i-1],[b,wb]=T[i];if(rank<=b){const f=b===a?1:(rank-a)/(b-a);w=wa.map((x,j)=>x+(wb[j]-x)*f);break;}}
+  return mkLevels(w);
+}
+const C_LV_T=levelsTable(F.courageLevels),S_LV_T=levelsTable(F.outputLevels);
+const C_LV=mkLevels(C_LV_T?null:F.courageLevels,[30,25,20,15,10]);
+const S_LV=mkLevels(S_LV_T?null:F.outputLevels,[45,20,20,8,7]);
 function pickLevel(LV,u){for(let i=0;i<5;i++)if(u<LV.cum[i])return i+1;return 5;}
 const C_CURVE=mkCurve(F.courageCurve,[[1,5],[TOTAL_PLAYERS,0]]);
 const RATING_JIT=Math.max(0,Math.min(1,F.ratingLuck==null?0.3:+F.ratingLuck));
@@ -262,6 +282,7 @@ function ghostParams(id){
   const tilt=(rngFor("str|"+id)()*2-1)*STR_TILT;
   const ro=rngFor("cnt|"+id);
   return GP_CACHE[id]={P,mean,L,p,q,pEp,boost,corr,epCorr,shape:SHAPES[P.shape]||SHAPES.steady,tilt,cOff:ro(),sOff:ro(),epCorrCO,
+    cLV:levelsAt(C_LV_T,C_LV,id+1),sLV:levelsAt(S_LV_T,S_LV,id+1),
     cWeek:Math.max(0,curveAt(C_CURVE,id+1)*(1+tilt)),sWeek:Math.max(0,curveAt(S_CURVE,id+1)*(1-tilt))};
 }
 function vnoise(key,di,wl){
@@ -320,14 +341,14 @@ function ghostDayDetail(id,ds){
   const dayMult=(1+form*CO_SWING)*(ep?1-(1-ep.depth)*CO_SWING:1)*G.epCorrCO;   // form and bad days, softened for courage/output
   // steady counts: the expected number, rounded up or down at random (a
   // ghost's week stays close to its level; ratings and form give the spread)
-  const nC=steadyCount(G.cWeek/7/C_LV.mean,dayMult,di,G.cOff);
-  const nS=steadyCount(G.sWeek/7/S_LV.mean,dayMult,di,G.sOff);
+  const nC=steadyCount(G.cWeek/7/G.cLV.mean,dayMult,di,G.cOff);
+  const nS=steadyCount(G.sWeek/7/G.sLV.mean,dayMult,di,G.sOff);
   const cActs=[],sActs=[];
   // ratings: spread evenly over the weeks (a low-discrepancy walk per ghost),
   // so a ghost's mix of 1s..5s holds week to week; RATING_JIT adds luck
   const off=rngFor("lv|"+id)(),lvU=(i,k)=>{const x=off+di*0.6180339887+i*0.4142135624+k*0.5+RATING_JIT*(cr()-0.5);return x-Math.floor(x);};
-  for(let i=0;i<nC;i++)cActs.push({lv:pickLevel(C_LV,lvU(i,0)),t:cr()});
-  for(let i=0;i<nS;i++)sActs.push({lv:pickLevel(S_LV,lvU(i,1)),t:cr()});
+  for(let i=0;i<nC;i++)cActs.push({lv:pickLevel(G.cLV,lvU(i,0)),t:cr()});
+  for(let i=0;i<nS;i++)sActs.push({lv:pickLevel(G.sLV,lvU(i,1)),t:cr()});
   const courage=capC(cActs.reduce((a,x)=>a+x.lv,0));
   const shipping=sActs.reduce((a,x)=>a+x.lv,0);
   return {value,raw:x,ep,heater:heat>1,form,streak,courage,shipping,cActs,sActs};
@@ -521,8 +542,9 @@ function catSplit(dates,drawn){
    =========================================================================== */
 const MAX_LV=10;                                   // ratings per entry
 /* v = {date,hours,category,courage,courage_what,output,output_what,note};
-   old = the entry v replaces (an edit), or null. */
-function checkEntry(v,old){
+   old = the entry v replaces (an edit), or null; pending = entries logged in
+   the same batch before v (they count toward the day's hours and courage). */
+function checkEntry(v,old,pending){
   const errs=[],cl=levelsOf(v.courage),ol=levelsOf(v.output),h=+v.hours||0;
   const okDate=/^\d{4}-\d{2}-\d{2}$/.test(v.date||"");
   if(!okDate)errs.push("Pick a date.");
@@ -531,17 +553,42 @@ function checkEntry(v,old){
   if(isNaN(+v.hours)||h<0)errs.push("Hours must be a number.");
   else if(h>MAXD)errs.push("Hours look too high (max "+MAXD+").");
   const same=!!(old&&old.date===v.date);
-  const dayH=okDate?mySessions(v.date,null)-(same?(+old.hours||0):0)+h:h;
+  const pend=(pending||[]).filter(p=>p.date===v.date);
+  const dayH=(okDate?mySessions(v.date,null)-(same?(+old.hours||0):0):0)+pend.reduce((a,p)=>a+(+p.hours||0),0)+h;
   if(dayH>MAXD)errs.push("That makes "+r2(dayH)+"h in one day.");
   if(h>0&&!v.category)errs.push("Pick a category for the hours.");
   const catKey=v.category?canonSub(v.category):null;
-  const cNow=levelSum(cl),cDay=(okDate?myCourageRaw(v.date):0)-(same?levelSum(old.courage):0)+cNow;
+  const cNow=levelSum(cl),cDay=(okDate?myCourageRaw(v.date):0)-(same?levelSum(old.courage):0)+pend.reduce((a,p)=>a+levelSum(p.courage),0)+cNow;
+  if(parseRatings(v.courage).bad.length)errs.push("Courage ratings are 0.25 to 5, in quarter steps (e.g. 5 or 0.5).");
+  if(parseRatings(v.output).bad.length)errs.push("Output ratings are 0.25 to 5, in quarter steps (e.g. 3 or 0.25).");
   if(cl.length>MAX_LV)errs.push("That's a lot of courage acts for one entry (max "+MAX_LV+").");
   if(ol.length>MAX_LV)errs.push("That's a lot of output for one entry (max "+MAX_LV+").");
   if(cl.length&&!v.courage_what)errs.push("Say what the scary thing was.");
   if(ol.length&&!v.output_what)errs.push("Say what went out.");
+  if(v.courage_what&&!cl.length)errs.push("Rate the scary thing (0.25 to 5).");
+  if(v.output_what&&!ol.length)errs.push("Rate what went out (0.25 to 5).");
   if(!errs.length&&!(h>0)&&!cl.length&&!ol.length)errs.push("Add some hours, a courage act or some output.");
   return {errs,dayH,cNow,cDay,oNow:levelSum(ol),catKey,mapped:catKey?isMapped(catKey):true,main:catKey?mainOf(catKey):null};
+}
+/* a to-do: anything planned for a day (today, a past day or up to 60 days
+   ahead). Ratings and hours are optional; checkEntry runs when it's done. */
+function checkTodo(v){
+  const errs=[],h=+v.hours||0;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(v.date||""))errs.push("Pick a date.");
+  else if(v.date<SEASON_S)errs.push("That's before the season started ("+SEASON_S+").");
+  else if(v.date>ymd(addDays(parseYmd(TODAY_S),60)))errs.push("That's more than 60 days ahead.");
+  if(isNaN(+v.hours)||h<0)errs.push("Hours must be a number.");
+  else if(h>MAXD)errs.push("Hours look too high (max "+MAXD+").");
+  if(parseRatings(v.courage).bad.length)errs.push("Courage ratings are 0.25 to 5, in quarter steps (e.g. 5 or 0.5).");
+  if(parseRatings(v.output).bad.length)errs.push("Output ratings are 0.25 to 5, in quarter steps (e.g. 3 or 0.25).");
+  if(!errs.length&&!v.note&&!v.category&&!v.courage_what&&!v.output_what)errs.push("Write the to-do (in the note, a category or a what).");
+  const catKey=v.category?canonSub(v.category):null;
+  return {errs,catKey,mapped:catKey?isMapped(catKey):true,main:catKey?mainOf(catKey):null};
+}
+function describeTodo(v){
+  const p=[v.note||v.courage_what||v.output_what||v.category||"to-do"];
+  if(+v.hours)p.push(r2(+v.hours)+"h "+(v.category||""));
+  return v.date+" · "+p.join(" · ").trim();
 }
 function newEntryId(){return "e"+Date.now().toString(36)+Math.floor(Math.random()*1296).toString(36).padStart(2,"0");}
 function stampNow(){const d=new Date();return ymd(d)+"T"+[d.getHours(),d.getMinutes(),d.getSeconds()].map(x=>String(x).padStart(2,"0")).join(":");}
@@ -619,7 +666,9 @@ function runFastTests(){
   eq(shippingMarks(SUBJ.shipping.full/K_PICK,1),SUBJ.shipping.max,"one day: full output = weekly full / pickDays");
   eq(courageMarks(SUBJ.courage.full/K_PICK,2),SUBJ.courage.max/2,"two counted days: half the target is half marks");
   {const p=dayPaper(SUBJ.hours.fullDay,SUBJ.courage.full/K_PICK,SUBJ.shipping.full/K_PICK);eq(p.marks,PAPER_MAX,"a perfect day = full paper");}
-  eq(levelSum("5 3 1"),9,"levels sum");eq(levelsOf("5, 7, 0, 2").join(),"5,2","only ratings 1–5 are kept");
+  eq(levelSum("5 3 1"),9,"levels sum");eq(levelsOf("5, 7, 0, 2").join(),"5,2","only ratings up to 5 are kept");
+  eq(levelsOf("0.5 2.25+5").join(),"0.5,2.25,5","quarter-step ratings");eq(parseRatings("0.3 6 x 1").bad.join(),"0.3,6,x","off-step or out-of-range ratings are flagged");
+  eq(levelSum("0.25 0.5 5"),5.75,"fractional sums");
   eq(PAPER_MAX,SUBJ.hours.max+SUBJ.courage.max+SUBJ.shipping.max,"paper total");
   // curve
   let mono=true;for(let r=2;r<=TOTAL_PLAYERS;r++)if(curveMean(r)>curveMean(r-1)+1e-9)mono=false;
@@ -666,12 +715,15 @@ function runFastTests(){
   ok(back.length===1&&back[0].courage_what===sample[0].courage_what&&back[0].note===sample[0].note&&back[0].hours===2.25,"CSV round-trips quotes, commas and newlines");
   ok(back[0].courage.join()==="5,3"&&back[0].output.length===0,"CSV round-trips ratings");
   eq(entriesFromCsv(CSV_COLS.join(",")+"\n").length,0,"header-only CSV = no entries");
+  {const t=entriesFromCsv(entriesToCsv([Object.assign({},sample[0],{id:"b",todo:true})]));ok(t[0].todo===true,"CSV round-trips a to-do");
+   const old=entriesFromCsv("id,date,hours,category,courage,courage_what,output,output_what,note,logged_at\nx,2027-01-05,1,Engg,,,,,,\n");ok(old.length===1&&old[0].todo===false,"an old CSV (no todo column) reads as done entries");
+   ok(entriesFromCsv(entriesToCsv(sample)+CSV_COLS.join(",")+"\n").length===1,"a repeated header line (union merge) is skipped");}
   return T.done();
 }
 
 return {
   // data
-  setEntries,entries:()=>ENTRIES,entriesFromCsv,entriesToCsv,CSV_COLS,
+  setEntries,entries:()=>ENTRIES,todos:()=>TODOS,allRows:()=>ALL_ROWS,checkTodo,describeTodo,entriesFromCsv,entriesToCsv,CSV_COLS,
   // clock
   refreshClock,get ASOF(){return ASOF},get TODAY_S(){return TODAY_S},get WEEK_LIST(){return WEEK_LIST},get FINAL_WEEKS(){return FINAL_WEEKS},
   SEASON_S,SEASON,HOL,CFG,SUBJ,PAPER_MAX,TOTAL_PLAYERS,K_PICK,MAXD,
@@ -690,7 +742,7 @@ return {
 };
 }
 
-const api={makeEngine,parseCsv,entriesFromCsv,entriesToCsv,CSV_COLS,levelsOf,levelSum};
+const api={makeEngine,parseCsv,entriesFromCsv,entriesToCsv,CSV_COLS,levelsOf,levelSum,parseRatings};
 if(typeof module!=="undefined"&&module.exports)module.exports=api;
 else root.GAEngine=api;
 })(typeof window!=="undefined"?window:globalThis);
