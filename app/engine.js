@@ -26,8 +26,13 @@ function dowOf(s){return DOW[(parseYmd(s).getDay()+6)%7]}
 function r2(x){return Math.round(x*100)/100}
 
 /* ---- CSV (RFC 4180-ish: quotes, doubled quotes, newlines in quotes) ---- */
-/* todo=1: a planned item, not counted until it is checked done */
-const CSV_COLS=["id","date","hours","category","courage","courage_what","output","output_what","note","logged_at","todo"];
+/* todo=1: a planned item, not counted until it is checked done.
+   parent: this row is time spent on that to-do (an over, or time added by hand).
+   plan: a finished to-do's planned hours. gone=1: removed, kept as a tombstone.
+   Every hour sits in exactly one row: a finished to-do and a tombstone always
+   have hours 0 (the old number moves to plan), so adding up `hours` over the
+   rows that aren't to-dos is right even for a reader that ignores these columns. */
+const CSV_COLS=["id","date","hours","category","courage","courage_what","output","output_what","note","logged_at","todo","parent","plan","gone"];
 function parseCsv(text){
   const rows=[];let row=[],f="",q=false,i=0;
   text=String(text||"").replace(/^﻿/,"");
@@ -59,19 +64,79 @@ function levelSum(v){return levelsOf(v).reduce((a,b)=>a+b,0)}
 function csvField(v){const s=v==null?"":String(v);return /[",\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;}
 function entriesFromCsv(text){
   const rows=parseCsv(text);if(!rows.length)return [];
-  const head=rows[0].map(h=>h.trim().toLowerCase());
+  // a union merge can leave an old, shorter header in front of the new one; columns are only ever added at the end
+  const head=rows.filter(r=>r[0].trim().toLowerCase()==="id").reduce((a,b)=>b.length>a.length?b:a,rows[0]).map(h=>h.trim().toLowerCase());
   const at=k=>head.indexOf(k);
-  return rows.slice(1).map(r=>{
+  const list=rows.slice(1).map(r=>{
     const g=k=>{const j=at(k);return j<0||j>=r.length?"":r[j];};
     return {id:g("id"),date:g("date").trim(),hours:+g("hours")||0,category:g("category").trim(),
       courage:levelsOf(g("courage")),courage_what:g("courage_what"),
       output:levelsOf(g("output")),output_what:g("output_what"),
-      note:g("note"),logged_at:g("logged_at"),todo:g("todo").trim()==="1"};
+      note:g("note"),logged_at:g("logged_at"),todo:g("todo").trim()==="1",
+      parent:g("parent").trim(),plan:g("plan").trim(),gone:g("gone").trim()==="1"};
   }).filter(e=>/^\d{4}-\d{2}-\d{2}$/.test(e.date));
+  // the same id twice (one row changed on two devices, then merged) must not count twice: the later save wins
+  const at2=new Map();list.forEach((e,i)=>{const j=at2.get(e.id);if(e.id&&(j==null||String(e.logged_at)>=String(list[j].logged_at)))at2.set(e.id,i);});
+  return list.filter((e,i)=>!e.id||at2.get(e.id)===i);
+}
+
+/* ---- to-dos and the time spent on them (all of these change `list` in place) ---- */
+const isTask=e=>!!e&&!e.todo&&!e.gone&&!e.parent&&e.plan!=null&&e.plan!=="";      // a finished to-do
+const isOver=e=>/^gc/.test(e.id||"");                                             // an over entered in the Cricket tab
+const plannedOf=e=>e.todo?+e.hours||0:+e.plan||0;
+const kidsOf=(list,id,all)=>list.filter(e=>e.parent===id&&(all||!e.gone));
+const spentOn=(list,id)=>r2(kidsOf(list,id).reduce((a,e)=>a+(+e.hours||0),0));
+const OWN="-d";                                   // id suffix: the planned hours, logged when a to-do with no entries is finished
+function bury(e){return Object.assign({},e,{hours:0,plan:String(r2(+e.hours||0)),courage:[],courage_what:"",output:[],output_what:"",todo:false,gone:true});}
+function unbury(e){return Object.assign({},e,{hours:+e.plan||0,plan:"",gone:false});}
+/* v = last changes (hours = planned). With time already on it, only courage and output are added; without, the planned hours are. */
+function finishTask(list,id,v,stamp){
+  const i=list.findIndex(e=>e.id===id);if(i<0||!list[i].todo)throw new Error("A to-do is no longer open.");
+  const t=Object.assign({},list[i],v||{}),plan=r2(+t.hours||0),timed=kidsOf(list,id).length>0;
+  list[i]=Object.assign(t,{todo:false,hours:0,plan:String(plan),logged_at:stamp});
+  if(!timed&&plan>0){
+    const row={id:id+OWN,date:t.date,hours:plan,category:t.category,courage:[],courage_what:"",output:[],output_what:"",note:"",logged_at:stamp,todo:false,parent:id,plan:"",gone:false};
+    const k=list.findIndex(e=>e.id===row.id);if(k<0)list.push(row);else list[k]=row;
+  }
+  return list;
+}
+function reopenTask(list,id){
+  const i=list.findIndex(e=>e.id===id);if(i<0)throw new Error("That entry is no longer in the file.");
+  const task=isTask(list[i]);
+  list[i]=Object.assign({},list[i],{todo:true},task?{hours:+list[i].plan||0,plan:""}:{});
+  const k=task?list.findIndex(e=>e.id===id+OWN):-1;if(k>=0)list.splice(k,1);
+  return list;
+}
+/* v = new fields (hours = planned); subs = [{id,date,hours,note,gone}], new ones with add:true. Entries not named in subs are left alone. */
+function editTask(list,id,v,subs,stamp){
+  const i=list.findIndex(e=>e.id===id);if(i<0||!(list[i].todo||isTask(list[i])))throw new Error("That to-do is no longer in the file.");
+  const was=list[i],now=Object.assign({},was,v);
+  if(!was.todo){now.hours=0;now.plan=String(r2(+v.hours||0));}
+  list[i]=now;
+  list.forEach((e,k)=>{if(e.parent!==id)return;const c={};       // the time stays; a corrected category or day carries over to what took it from here
+    if(e.category===was.category&&now.category)c.category=now.category;
+    if(e.id===id+OWN&&e.date===was.date)c.date=now.date;
+    list[k]=Object.assign({},e,c);});
+  for(const s of subs||[]){
+    if(s.add){if(!s.gone&&!list.some(e=>e.id===s.id))list.push({id:s.id,date:s.date,hours:s.hours,category:now.category,courage:[],courage_what:"",output:[],output_what:"",note:s.note||"",logged_at:stamp,todo:false,parent:id,plan:"",gone:false});continue;}
+    const k=list.findIndex(e=>e.id===s.id);if(k<0)continue;
+    if(s.gone){if(!list[k].gone)list[k]=bury(list[k]);continue;}
+    list[k]=Object.assign({},list[k].gone?unbury(list[k]):list[k],{hours:s.hours},s.moved?{date:s.date}:{},isOver(list[k])||s.note==null?{}:{note:s.note});
+  }
+  return list;
+}
+/* delete a row. An over stays in its match and a to-do's other entries stay counted, so those leave a tombstone. */
+function dropRow(list,id){
+  const i=list.findIndex(e=>e.id===id);if(i<0)throw new Error("That entry is no longer in the file.");
+  if(isOver(list[i])||list[i].parent){list[i]=bury(list[i]);return list;}
+  const own=list.findIndex(e=>e.id===id+OWN);if(own>=0)list.splice(own,1);
+  const j=list.findIndex(e=>e.id===id);
+  if(kidsOf(list,id,true).length)list[j]=bury(list[j]);else list.splice(j,1);
+  return list;
 }
 function entriesToCsv(list){
   const sorted=list.slice().sort((a,b)=>a.date.localeCompare(b.date)||String(a.logged_at).localeCompare(String(b.logged_at))||String(a.id).localeCompare(String(b.id)));
-  return CSV_COLS.join(",")+"\n"+sorted.map(e=>CSV_COLS.map(k=>csvField(k==="todo"?(e.todo?"1":""):k==="hours"?r2(+e[k]||0):(k==="courage"||k==="output")?levelsOf(e[k]).join(" "):e[k])).join(",")).join("\n")+(sorted.length?"\n":"");
+  return CSV_COLS.join(",")+"\n"+sorted.map(e=>CSV_COLS.map(k=>csvField(k==="todo"||k==="gone"?(e[k]?"1":""):k==="hours"?r2(+e[k]||0):(k==="courage"||k==="output")?levelsOf(e[k]).join(" "):e[k])).join(",")).join("\n")+(sorted.length?"\n":"");
 }
 
 function makeEngine(DB){
@@ -167,7 +232,7 @@ function isMapped(subKey){return subKey in SUB_MAIN;}
 let ALL_ROWS=[],TODOS=[],ENTRIES=[],MY_BY_DATE={},MY_BY_DATE_CAT={},MY_COUR={},MY_SHIP={},CAT_LABEL={},CAT_ORDER=[];
 function setEntries(list){
   ALL_ROWS=(list||[]).slice();
-  ENTRIES=ALL_ROWS.filter(e=>e&&!e.todo);TODOS=ALL_ROWS.filter(e=>e&&e.todo);
+  ENTRIES=ALL_ROWS.filter(e=>e&&!e.todo&&!e.gone);TODOS=ALL_ROWS.filter(e=>e&&e.todo&&!e.gone);
   MY_BY_DATE={};MY_BY_DATE_CAT={};MY_COUR={};MY_SHIP={};CAT_LABEL={};CAT_ORDER=[];
   const sorted=ENTRIES.slice().sort((a,b)=>a.date.localeCompare(b.date));
   for(const e of sorted){
@@ -543,7 +608,8 @@ function catSplit(dates,drawn){
 const MAX_LV=10;                                   // ratings per entry
 /* v = {date,hours,category,courage,courage_what,output,output_what,note};
    old = the entry v replaces (an edit), or null; pending = entries logged in
-   the same batch before v (they count toward the day's hours and courage). */
+   the same batch before v (they count toward the day's hours and courage).
+   v.timed: its time is in entries of its own, so no hours are needed here. */
 function checkEntry(v,old,pending){
   const errs=[],cl=levelsOf(v.courage),ol=levelsOf(v.output),h=+v.hours||0;
   const okDate=/^\d{4}-\d{2}-\d{2}$/.test(v.date||"");
@@ -567,7 +633,7 @@ function checkEntry(v,old,pending){
   if(ol.length&&!v.output_what)errs.push("Say what went out.");
   if(v.courage_what&&!cl.length)errs.push("Rate the scary thing (0.25 to 5).");
   if(v.output_what&&!ol.length)errs.push("Rate what went out (0.25 to 5).");
-  if(!errs.length&&!(h>0)&&!cl.length&&!ol.length)errs.push("Add some hours, a courage act or some output.");
+  if(!errs.length&&!v.timed&&!(h>0)&&!cl.length&&!ol.length)errs.push("Add some hours, a courage act or some output.");
   return {errs,dayH,cNow,cDay,oNow:levelSum(ol),catKey,mapped:catKey?isMapped(catKey):true,main:catKey?mainOf(catKey):null};
 }
 /* a to-do: anything planned for a day (today, a past day or up to 60 days
@@ -717,6 +783,7 @@ function runFastTests(){
   eq(entriesFromCsv(CSV_COLS.join(",")+"\n").length,0,"header-only CSV = no entries");
   {const t=entriesFromCsv(entriesToCsv([Object.assign({},sample[0],{id:"b",todo:true})]));ok(t[0].todo===true,"CSV round-trips a to-do");
    const old=entriesFromCsv("id,date,hours,category,courage,courage_what,output,output_what,note,logged_at\nx,2027-01-05,1,Engg,,,,,,\n");ok(old.length===1&&old[0].todo===false,"an old CSV (no todo column) reads as done entries");
+   ok(entriesFromCsv("id,date,hours\nz,2027-01-05,1\n"+CSV_COLS.join(",")+"\ny,2027-01-05,0,,,,,,,,,z,1,1\n").some(e=>e.gone&&e.parent==="z"),"an old header merged in front doesn't hide the new columns");
    ok(entriesFromCsv(entriesToCsv(sample)+CSV_COLS.join(",")+"\n").length===1,"a repeated header line (union merge) is skipped");}
   return T.done();
 }
@@ -737,6 +804,7 @@ return {
   weekResults,dayResults,weekProjection,catSplit,splitDays,prevWeekDays,
   hoursMarks,dayMarks,courageMarks,shippingMarks,dayPaper,courageFull,outputFull,
   // entries
+  isTask,isOver,plannedOf,spentOf:id=>spentOn(ALL_ROWS,id),kids:(id,all)=>kidsOf(ALL_ROWS,id,all),finishTask,reopenTask,editTask,dropRow,OWN,
   checkEntry,newEntryId,stampNow,describeEntry,MAX_LV,
   runFastTests,
 };

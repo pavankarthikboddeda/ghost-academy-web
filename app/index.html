@@ -14,10 +14,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="theme-color" content="#0b0807" />
 <link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="cricket.css" />
 <script src="../config.js"></script>
 <script src="engine.js"></script>
 </head>
 <body>
+<div class="games" role="group" aria-label="Game"><button type="button" data-game="ghosts" aria-pressed="true">Ghost Academy</button><button type="button" data-game="cricket" aria-pressed="false">EA Sports 07</button></div>
+<main id="cricketApp" hidden></main>
 <div class="sheet">
   <header>
     <div class="src" id="src"></div>
@@ -73,6 +76,7 @@
     <datalist id="catList"></datalist>
     <button type="button" class="fadd" id="fAdd">＋ another entry</button>
     <div class="factions">
+      <button type="button" class="btn-del" id="fDelete" hidden>Delete</button>
       <span class="err" id="fErr"></span>
       <button type="button" class="btn-ghost" id="fCancel">Cancel</button>
       <button type="submit" class="btn-main" id="fSave">Save</button>
@@ -84,5 +88,9 @@
 <div class="toast" id="toast" role="status" hidden></div>
 
 <script src="ui.js"></script>
+<script src="cricket-live.js"></script>
+<script src="trax.js"></script>
+<script src="commentary.js"></script>
+<script src="cricket.js"></script>
 </body>
 </html>

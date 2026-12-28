@@ -117,13 +117,14 @@ const Host=(()=>{
 let SESSION=new Set();          // ids you may edit/delete (created since the app launched)
 let LAST_NEW=[];                // highlight the entries just saved
 let HOST_INFO={};
+let LOADED=false;                // entries.csv has been read at least once
 
 async function loadEntries(force){
   const res=await Host.load(force);
   HOST_INFO=res||{};
   SESSION=new Set((res&&res.sessionIds)||[]);
   const list=entriesFromCsv((res&&res.csv)||"");
-  GA.setEntries(list);
+  GA.setEntries(list);LOADED=true;
   renderSrc();
   return list;
 }
@@ -139,6 +140,7 @@ function renderSrc(){
   else parts.push(`<span class="ro">read-only</span> · open the app to log`);
   if(PEND.length)parts.push("saving…");
   parts.push(plural(GA.entries().length,"entry"));
+  if(LOADED&&window.CK)window.CK.sync();       // the Cricket tab reads its overs from the same entries
   $("#src").innerHTML=parts.join("<br>");
   const out=$("#ghOut");
   if(out)out.onclick=e=>{e.preventDefault();if(confirm("Disconnect this device from GitHub? The token is removed from this device."))disconnect();};
@@ -170,10 +172,12 @@ function commit(fn,message,created,verb){
   const job={fn};PEND.push(job);
   [].concat(created||[]).forEach(id=>SESSION.add(id));
   GA.setEntries(local);renderSrc();rerender();toast(verb+" · saving…");
-  saveQ=saveQ.then(async()=>{
+  return saveQ=saveQ.then(async()=>{
+    let failed="";
     try{const res=await mutate(fn,message,created);PEND.splice(PEND.indexOf(job),1);applyPending();if(!PEND.length)toast(savedMsg(res,verb));}
-    catch(e){PEND.splice(PEND.indexOf(job),1);toast("Not saved: "+String(e&&e.message||e),true);try{await loadEntries(true);}catch(_){}applyPending();}
+    catch(e){failed=String(e&&e.message||e);PEND.splice(PEND.indexOf(job),1);toast("Not saved: "+String(e&&e.message||e),true);try{await loadEntries(true);}catch(_){}applyPending();}
     renderSrc();rerender();
+    return failed;                 // "" when it was saved
   });
 }
 function applyPending(){
@@ -260,37 +264,55 @@ function entryHtml(e){
   if(e.courage_what)det.push("Courage: "+esc(e.courage_what));
   if(e.output_what)det.push("Output: "+esc(e.output_what));
   const t=e.logged_at&&e.logged_at.length>=16?e.logged_at.slice(11,16):"";
-  const can=SESSION.has(e.id);
-  const acts=can?`<div class="acts"><button data-undo="${esc(e.id)}" title="Move it back to the to-do list">Not done</button><button data-edit="${esc(e.id)}">Edit</button><button class="del" data-del="${esc(e.id)}">Delete</button></div>`
+  const can=SESSION.has(e.id),over=GA.isOver(e)?overOf(e):null;
+  const acts=can?`<div class="acts">${over?"":`<button data-undo="${esc(e.id)}" title="Move it back to the to-do list">Not done</button>`}<button data-edit="${esc(e.id)}">Edit</button><button class="del" data-del="${esc(e.id)}">Delete</button></div>`
                 :`<div class="lock" title="Only entries made since the app was opened can be changed">🔒 locked${t?" · "+t:""}</div>`;
   return `<div class="entry${LAST_NEW.includes(e.id)?" new":""}"><div><div class="what">${bits.join("")||"<i>empty</i>"}</div>
     ${det.length?`<div class="detail">${det.join(" · ")}</div>`:""}
-    ${e.note?`<div class="note">${esc(e.note)}</div>`:""}</div>${acts}</div>`;
+    ${e.note?`<div class="note">${esc(over?over.who+" · "+over.topic:e.note)}</div>`:""}</div>${acts}</div>`;
 }
 /* a to-do: tick it, then Save turns the ticked ones into real entries; always editable */
 const TICKED=new Set();
-function todoHtml(e,showDate){
-  const title=e.note||e.courage_what||e.output_what||e.category||"to-do";
-  const plan=[];
-  if(+e.hours)plan.push(`<span class="pill"><b>${fmtH(e.hours)}h</b> ${esc(e.category||"—")}</span>`);
-  else if(e.category&&title!==e.category)plan.push(`<span class="pill">${esc(e.category)}</span>`);
-  const cl=levelsOf(e.courage),ol=levelsOf(e.output);
-  if(cl.length||e.courage_what)plan.push(`<span class="pill c">courage${cl.length?` <b>${cl.join(" + ")}</b>`:""}</span>`);
-  if(ol.length||e.output_what)plan.push(`<span class="pill s">output${ol.length?` <b>${ol.join(" + ")}</b>`:""}</span>`);
-  const det=[];
-  if(e.courage_what&&e.courage_what!==title)det.push("Courage: "+esc(e.courage_what));
-  if(e.output_what&&e.output_what!==title)det.push("Output: "+esc(e.output_what));
-  const late=e.date<GA.TODAY_S,ahead=e.date>GA.TODAY_S;
-  return `<div class="entry todo${TICKED.has(e.id)?" ticked":""}${LAST_NEW.includes(e.id)?" new":""}">
-    <button type="button" class="tcheck${TICKED.has(e.id)?" on":""}" data-done="${esc(e.id)}" title="${ahead?"Planned for a later day":"Tick it, then press Save"}" aria-label="Done" aria-pressed="${TICKED.has(e.id)}"${ahead?" disabled":""}></button>
-    <div><div class="what"><span class="ttl">${esc(title)}</span>${showDate||late?` <span class="tdate${late?" late":""}">${fmtDs(e.date)}</span>`:""}</div>
-    ${plan.length?`<div class="tplan">${plan.join("")}</div>`:""}${det.length?`<div class="detail">${det.join(" · ")}</div>`:""}</div>
-    <div class="acts"><button data-edit="${esc(e.id)}">Edit</button><button class="del" data-del="${esc(e.id)}">Delete</button></div></div>`;
+/* 15m, 1h, 1.5h */
+const fmtT=h=>h>0&&h<1?Math.round(h*60)+"m":fmtH(h)+"h";
+const titleOf=e=>e.note||e.courage_what||e.output_what||e.category||"to-do";
+/* "Cricket: McCullum 8 · topic [tag]" -> what to show for an over */
+const overOf=e=>{const m=/^Cricket: (.+? -?\d+) · (.*?)(?: \[[^\]]*\])?$/.exec(e.note||"");return m?{who:m[1],topic:m[2]}:null;};
+const kidLabel=e=>{const o=overOf(e);return o?o.who:e.note||(e.id.endsWith(GA.OWN)?"Logged when done":"Time");};
+const OPEN=new Set();              // to-dos whose time entries are showing
+/* one line per to-do, open or finished; click it to edit */
+function todoHtml(e){
+  const done=!e.todo,title=titleOf(e),plan=GA.plannedOf(e),kids=GA.kids(e.id),spent=GA.spentOf(e.id),ro=Host.kind==="browser",open=OPEN.has(e.id)&&kids.length;
+  const cl=levelsOf(e.courage),ol=levelsOf(e.output),late=!done&&e.date<GA.TODAY_S,ahead=!done&&e.date>GA.TODAY_S,on=done||TICKED.has(e.id);
+  const m=[];
+  if(late)m.push(`<span class="late">${fmtD(GA.parseYmd(e.date))}</span>`);
+  if(e.category&&e.category!==title)m.push(esc(e.category));
+  if(cl.length||e.courage_what)m.push(`<span class="c">courage${cl.length?" "+cl.join(" + "):""}</span>`+(e.courage_what&&e.courage_what!==title?" "+esc(e.courage_what):""));
+  if(ol.length||e.output_what)m.push(`<span class="o">output${ol.length?" "+ol.join(" + "):""}</span>`+(e.output_what&&e.output_what!==title?" "+esc(e.output_what):""));
+  const time=spent?`<b>${fmtT(spent)}</b>${plan?" / "+fmtT(plan):""}`:plan?fmtT(plan):"";
+  return `<div class="task${done?" done":TICKED.has(e.id)?" ticked":""}${LAST_NEW.includes(e.id)?" new":""}">
+    <button type="button" class="tcheck${on?" on":""}" ${done?`data-undo="${esc(e.id)}" title="Move it back to the to-do list" aria-label="Not done"`:`data-done="${esc(e.id)}" title="${ahead?"Planned for a later day":"Tick it, then press Log it"}" aria-label="Done"`} aria-pressed="${on}"${ahead||ro?" disabled":""}></button>
+    <button type="button" class="tmain" data-edit="${esc(e.id)}" title="Edit"><span class="ttl">${esc(title)}</span><span class="tmeta">${m.join(" · ")}</span></button>
+    ${kids.length?`<button type="button" class="ttime" data-open="${esc(e.id)}" aria-expanded="${!!open}" title="${plural(kids.length,"entry")}">${time}</button>`:`<span class="ttime">${time}</span>`}
+    ${done||ro?"<span></span>":`<button type="button" class="tplay" data-play="${esc(e.id)}" title="Play an over for this" aria-label="Play an over for ${esc(title)}"></button>`}
+    ${open?`<div class="tkids">${kids.map(k=>`<div><span>${fmtD(GA.parseYmd(k.date))}</span><span>${esc(kidLabel(k))}</span><span>${fmtT(+k.hours||0)}</span></div>`).join("")}</div>`:""}</div>`;
+}
+/* time spent on a to-do that isn't on the same page: one line, opens the to-do */
+function kidHtml(e){
+  const p=GA.allRows().find(x=>x.id===e.parent),live=p&&!p.gone;
+  return `<div class="task kid"><i></i><${live?`button type="button" data-edit="${esc(p.id)}" title="Edit"`:"div"} class="tmain"><span class="ttl">${esc(p?titleOf(p):kidLabel(e))}</span><span class="tmeta">${[p?kidLabel(e):"",e.category].filter(Boolean).map(esc).join(" · ")}</span></${live?"button":"div"}><span class="ttime"><b>${fmtT(+e.hours||0)}</b></span><span></span></div>`;
+}
+/* logged rows for a day; time whose to-do is among `shown` is already inside it */
+function dayHtml(list,shown){
+  const ids=new Set(shown.concat(list).map(e=>e.id));
+  return list.filter(e=>!(e.parent&&ids.has(e.parent))).map(e=>GA.isTask(e)?todoHtml(e):e.parent?kidHtml(e):entryHtml(e)).join("");
 }
 function bindEntryActions(root){
+  root.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{const id=b.dataset.open;OPEN.has(id)?OPEN.delete(id):OPEN.add(id);RENDER[currentTab]();});
+  root.querySelectorAll("[data-play]").forEach(b=>b.onclick=()=>{if(window.CK)window.CK.play(b.dataset.play);});
   root.querySelectorAll("[data-edit]").forEach(b=>b.onclick=()=>openForm(GA.allRows().find(e=>e.id===b.dataset.edit)));
   root.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>{const id=b.dataset.done;TICKED.has(id)?TICKED.delete(id):TICKED.add(id);
-    b.classList.toggle("on",TICKED.has(id));b.setAttribute("aria-pressed",String(TICKED.has(id)));b.closest(".entry").classList.toggle("ticked",TICKED.has(id));updateDoneBar();});
+    b.classList.toggle("on",TICKED.has(id));b.setAttribute("aria-pressed",String(TICKED.has(id)));b.closest(".task").classList.toggle("ticked",TICKED.has(id));updateDoneBar();});
   root.querySelectorAll("[data-undo]").forEach(b=>b.onclick=()=>undoDone(b.dataset.undo));
   root.querySelectorAll("[data-addtodo]").forEach(b=>b.onclick=()=>openForm(null,"todo",b.dataset.addtodo));
   root.querySelectorAll("[data-addlog]").forEach(b=>b.onclick=()=>openForm(null,"log",b.dataset.addlog));
@@ -300,6 +322,14 @@ function bindEntryActions(root){
 /* ===========================================================================
    TODAY (daily hours game)
    =========================================================================== */
+/* goals from config.js, by main category; only https links are made clickable */
+let GOALS={};
+function goalsHtml(){
+  const cats=Object.keys(GOALS).filter(c=>Array.isArray(GOALS[c])&&GOALS[c].length);
+  if(!cats.length)return "";
+  return `<div class="section-title">Goals</div><div class="goals">${cats.map(c=>`<div class="goal"><span class="gcat">${esc(c)}</span><div>${GOALS[c].map(g=>
+    `<div class="gname">${esc(g.name)}${/^https:\/\//.test(g.link||"")?` <a href="${esc(g.link)}" target="_blank" rel="noopener noreferrer">${esc(new URL(g.link).hostname.replace(/^www\./,""))} ↗</a>`:""}</div>`).join("")}</div></div>`).join("")}</div>`;
+}
 let selDay=null;
 function renderToday(){
   const body=$("#todayBody"),TODAY=GA.TODAY_S;
@@ -311,8 +341,9 @@ function renderToday(){
   const dayEntries=GA.entries().filter(e=>e.date===selDay);
   const dayTodos=GA.todos().filter(e=>e.date===selDay||(selDay===TODAY&&e.date<TODAY)).sort((a,b)=>a.date.localeCompare(b.date)||String(a.logged_at).localeCompare(String(b.logged_at)));
   const todoList=`<div class="section-title tsec"><span>To-do${dayTodos.length?" · "+dayTodos.length:""}</span>${Host.kind==="browser"?"":`<span class="tbtns"><button type="button" class="tadd" data-addtodo="${selDay}">＋ to-do</button><button type="button" class="tadd tlog" data-addlog="${selDay}">＋ log</button></span>`}</div>`+
-    (dayTodos.length?`<div class="todaylog">${dayTodos.map(e=>todoHtml(e,false)).join("")}</div>`:`<div class="tnone">Nothing planned. Plan the day, then tick things off as you do them.</div>`);
-  const logList=todoList+(dayEntries.length?`<div class="section-title">Logged ${selDay===TODAY?"today":"this day"}</div><div class="todaylog">${dayEntries.map(entryHtml).join("")}</div>`:"");
+    (dayTodos.length?`<div class="todaylog">${dayTodos.map(todoHtml).join("")}</div>`:`<div class="tnone">Nothing planned. Plan the day, then tick things off as you do them.</div>`);
+  const logged=dayHtml(dayEntries,dayTodos);
+  const logList=todoList+(logged?`<div class="section-title">Logged ${selDay===TODAY?"today":"this day"}</div><div class="todaylog">${logged}</div>`:"")+(selDay===TODAY?goalsHtml():"");
   if(!GA.isGameDay(selDay)){
     body.innerHTML=html+`<div class="empty">Holiday — no game today.</div>`+logList;bindDayNav();bindEntryActions(body);return;
   }
@@ -504,7 +535,7 @@ function renderRecord(){
 function renderLog(){
   const list=GA.entries().slice().sort((a,b)=>b.date.localeCompare(a.date)||String(b.logged_at).localeCompare(String(a.logged_at)));
   const mine=[...SESSION].filter(id=>list.some(e=>e.id===id)).length;
-  let html=`<div class="loghint">${mine?`You can edit or delete the ${plural(mine,"entry")} made since the app was opened.`:"Entries made since the app was opened can be edited or deleted."} Older ones are locked.${Host.kind==="browser"?" <b>This browser view is read-only.</b>":""}</div>`;
+  let html=`<div class="loghint">${mine?`You can edit or delete the ${plural(mine,"entry")} made since the app was opened.`:"Entries made since the app was opened can be edited or deleted."} Older ones are locked. To-dos can always be changed, finished ones too.${Host.kind==="browser"?" <b>This browser view is read-only.</b>":""}</div>`;
   const todos=GA.todos();
   if(!list.length&&!todos.length){$("#logBody").innerHTML=html+`<div class="empty">Nothing logged yet this season. Press <b>＋ Log</b> (or ⌘N) to add your first entry.</div>`;return;}
   const byDate={},tByDate={};list.forEach(e=>(byDate[e.date]=byDate[e.date]||[]).push(e));
@@ -514,7 +545,7 @@ function renderLog(){
     const h=es.reduce((a,e)=>a+(+e.hours||0),0),c=es.reduce((a,e)=>a+levelSum(e.courage),0),s=es.reduce((a,e)=>a+levelSum(e.output),0);
     const sum=[fmtH(h)+"h"];if(c)sum.push(pts(Math.min(c,GA.C_CAP))+" courage"+(c>GA.C_CAP?" (cap)":""));if(s)sum.push(pts(s)+" output");
     if(ts.length)sum.push(plural(ts.length,"to-do"));
-    return `<div class="logday"><div class="ld"><span>${fmtDs(ds)}${GA.isGameDay(ds)?"":" · holiday / off-season"}</span><span>${sum.join(" · ")}</span></div>${ts.map(e=>todoHtml(e,false)).join("")}${es.map(entryHtml).join("")}</div>`;
+    return `<div class="logday"><div class="ld"><span>${fmtDs(ds)}${GA.isGameDay(ds)?"":" · holiday / off-season"}</span><span>${sum.join(" · ")}</span></div>${ts.map(todoHtml).join("")}${dayHtml(es,ts)}</div>`;
   }).join("");
   $("#logBody").innerHTML=html;bindEntryActions($("#logBody"));
 }
@@ -522,6 +553,7 @@ function renderLog(){
 /* ===========================================================================
    FORM: new / edit
    =========================================================================== */
+let subject=null;                 // the to-do (open or finished) being edited, with its time entries
 let editing=null;                 // the entry being edited (edit = one row), or null
 let formMode="log";               // "log" = real entries, "todo" = planned items
 const todoMax=()=>GA.ymd(GA.addDays(GA.parseYmd(GA.TODAY_S),60));
@@ -538,7 +570,7 @@ function rowHtml(e){
       <input type="date" data-k="date" value="${v("date")}" min="${GA.SEASON_S}" max="${formMode==="todo"?todoMax():GA.TODAY_S}" aria-label="Date" />
       <input type="number" data-k="hours" value="${+e.hours?v("hours"):""}" min="0" max="${GA.MAXD}" step="0.25" inputmode="decimal" placeholder="hours" aria-label="Hours" />
       <input type="text" data-k="category" value="${v("category")}" list="catList" placeholder="category" aria-label="Category" />
-      <input type="text" data-k="note" value="${v("note")}" placeholder="${formMode==="todo"?"to-do":"note"}" aria-label="${formMode==="todo"?"To-do":"Note"}" class="enote" />
+      <input type="text" data-k="note" value="${v("note")}" placeholder="${formMode==="todo"||GA.isTask(e)?"to-do":"note"}" aria-label="${formMode==="todo"?"To-do":"Note"}" class="enote"${GA.isOver(e)?" readonly":""} />
       <button type="button" class="erm" title="Remove this entry" aria-label="Remove">×</button>
     </div>
     <div class="eline">
@@ -549,6 +581,45 @@ function rowHtml(e){
     </div>
     <div class="ehint"></div>
   </div>`;
+}
+/* the time spent on the to-do being edited: change it, add some, or take some out (it can be put back) */
+function subHtml(e){
+  const over=GA.isOver(e),gone=!!e.gone;
+  return `<div class="sub${gone?" gone":""}" data-sub="${esc(e.id||"")}">
+    <input type="date" data-s="date" value="${esc(e.date)}" min="${GA.SEASON_S}" max="${GA.TODAY_S}" aria-label="Date" />
+    <input type="number" data-s="hours" value="${gone?+e.plan||"":+e.hours||""}" min="0" max="${GA.MAXD}" step="0.25" inputmode="decimal" placeholder="hours" aria-label="Hours" />
+    ${over?`<span>${esc(kidLabel(e))}</span>`:`<input type="text" data-s="note" value="${esc(e.note||"")}" placeholder="${e.id&&e.id.endsWith(GA.OWN)?"logged when done":"what"}" aria-label="What" />`}
+    <button type="button" class="srm" title="${gone?"Put it back":"Take it out"}" aria-label="${gone?"Put it back":"Take it out"}">${gone?"↺":"×"}</button></div>`;
+}
+function bindSub(el){
+  el.querySelector(".srm").onclick=()=>{
+    if(!el.dataset.sub)el.remove();
+    else{const g=el.classList.toggle("gone"),b=el.querySelector(".srm");b.textContent=g?"↺":"×";b.title=g?"Put it back":"Take it out";b.setAttribute("aria-label",b.title);}
+    validate(false);};
+  el.addEventListener("input",()=>validate(false));
+}
+function showSubs(e){
+  $("#fRows").insertAdjacentHTML("beforeend",`<div class="subs"><div class="subh"><span id="subSum"></span><button type="button" id="subAdd">＋ time</button></div>${GA.kids(e.id,true).sort((a,b)=>a.date.localeCompare(b.date)||String(a.logged_at).localeCompare(String(b.logged_at))).map(subHtml).join("")}</div>`);
+  document.querySelectorAll("#fRows .sub").forEach(bindSub);
+  $("#subAdd").onclick=()=>{$("#fRows .subs").insertAdjacentHTML("beforeend",subHtml({id:"",date:GA.TODAY_S,hours:0}));const l=[...document.querySelectorAll("#fRows .sub")].pop();bindSub(l);l.querySelector('[data-s="hours"]').focus();validate(false);};
+}
+/* -> {subs, err}: the entries as they stand in the form */
+function readSubs(category){
+  const byId=new Map(GA.kids(subject.id,true).map(e=>[e.id,e])),subs=[],day={};let err="";
+  document.querySelectorAll("#fRows .sub").forEach(el=>{
+    const g=k=>{const i=el.querySelector(`[data-s="${k}"]`);return i?i.value.trim().replace(/\s+/g," "):null;},id=el.dataset.sub,old=byId.get(id),gone=el.classList.contains("gone");
+    const s={id,date:g("date"),hours:GA.r2(+g("hours")||0),note:g("note"),gone};
+    if(!id&&!s.hours&&!s.note)return;
+    if(!id)s.add=true;
+    if(old){s.moved=s.date!==old.date;if(!old.gone)day[old.date]=(day[old.date]||0)-(+old.hours||0);}
+    subs.push(s);if(gone)return;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(s.date)||s.date>GA.TODAY_S||s.date<GA.SEASON_S)err=err||"Pick a day for the time, up to today.";
+    else if(!(s.hours>0))err=err||"Put in the hours, or take that line out.";
+    else if(s.add&&!category)err=err||"Pick a category for the hours.";
+    day[s.date]=(day[s.date]||0)+s.hours;
+  });
+  for(const d in day)if(!err&&day[d]>0&&GA.mySessions(d,null)+day[d]>GA.MAXD)err=`That makes ${fmtH(GA.mySessions(d,null)+day[d])}h in one day.`;
+  return {subs,err};
 }
 const rowEls=()=>[...document.querySelectorAll("#fRows .erow")];
 function addRow(e,focus){
@@ -579,12 +650,15 @@ function openForm(entry,mode,date){
   formMode=mode||(entry&&entry.todo?"todo":"log");
   fillCatList();
   $("#fRows").innerHTML="";
-  addRow(entry?Object.assign({},entry):date?{date}:null,true);
+  subject=entry&&(entry.todo||GA.isTask(entry))?entry:null;
+  addRow(entry?Object.assign({},entry,subject?{hours:GA.plannedOf(entry)}:{}):date?{date}:null,!subject);
+  if(subject){showSubs(subject);const h=$('#fRows [data-k="hours"]');h.placeholder="planned";h.title="Planned hours";}
+  $("#fDelete").hidden=!subject;
   $("#entryForm").classList.toggle("editing",!!entry);
   $("#entryForm").classList.toggle("todomode",formMode==="todo");
   $("#fAdd").textContent=formMode==="todo"?"＋ another to-do":"＋ another entry";
   $("#fMode").querySelectorAll("button").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.m===formMode)));
-  $("#formTitle").textContent=!entry?(formMode==="todo"?"Plan":"Log"):entry.todo?"Edit to-do":"Edit entry";
+  $("#formTitle").textContent=!entry?(formMode==="todo"?"Plan":"Log"):subject?"Edit to-do":"Edit entry";
   $("#fErr").textContent="";
   validate(false);
   $("#scrim").hidden=false;
@@ -622,7 +696,7 @@ function saveTicked(){
   const ids=ts.map(t=>t.id),stamp=GA.stampNow();
   try{
     commit(all=>{ids.forEach(id=>{const i=all.findIndex(e=>e.id===id);if(i<0||!all[i].todo)throw new Error("A to-do is no longer open.");
-      all[i]=Object.assign({},all[i],{todo:false,logged_at:stamp});});return all;},
+      GA.finishTask(all,id,null,stamp);});return all;},
       ids.length===1?"GA: done "+GA.describeEntry(ts[0]):`GA: done ${ids.length} to-dos · `+ts.map(GA.describeEntry).join(" | "),ids,ids.length>1?`Logged ${ids.length}`:"Logged");
     LAST_NEW=ids;TICKED.clear();updateDoneBar();rerender();
   }catch(e){toast(String(e&&e.message||e),true);}
@@ -640,15 +714,15 @@ function openFinish(ts){
 function undoDone(id){
   const e=GA.entries().find(x=>x.id===id);if(!e)return;
   try{
-    commit(all=>{const i=all.findIndex(x=>x.id===id);if(i<0)throw new Error("That entry is no longer in the file.");all[i]=Object.assign({},all[i],{todo:true});return all;},
-      "GA: not done "+GA.describeEntry(e),[],"Back on the to-do list");
+    commit(all=>{return GA.reopenTask(all,id);},
+      "GA: not done "+GA.describeTodo(Object.assign({},e,{hours:GA.isTask(e)?+e.plan:e.hours})),[],"Back on the to-do list");
   }catch(err){toast(String(err&&err.message||err),true);}
 }
-function closeForm(){$("#scrim").hidden=true;editing=null;finishing=null;$("#entryForm").classList.remove("finishing");}
+function closeForm(){$("#scrim").hidden=true;editing=null;subject=null;finishing=null;$("#entryForm").classList.remove("finishing");}
 /* check every row; rows logged earlier in the batch count toward a day's
    hours and courage cap. Returns the entries to save, or null. */
 function validate(strict){
-  const out=[],errs=[];
+  const out=[],errs=[],pend=[];
   rowEls().forEach((el,i)=>{
     const v=readRow(el),hintEl=el.querySelector(".ehint");
     if(blankRow(v)&&rowEls().length>1){hintEl.textContent="";hintEl.className="ehint";return;}
@@ -659,14 +733,17 @@ function validate(strict){
       hintEl.textContent=bits.join(" · ");hintEl.className="ehint"+(ck.errs.length||!ck.mapped?" warn":"");
       out.push(Object.assign({},v,{courage:levelsOf(v.courage),output:levelsOf(v.output)}));return;
     }
-    const ck=GA.checkEntry(v,editing&&!editing.todo?editing:null,out),bits=[];let warn=false;
+    const task=editing&&GA.isTask(editing),timed=task||(finishing&&GA.kids(v.rowId).length>0);     // its hours are the plan, not time
+    const cv=timed?Object.assign({},v,{hours:0,timed:true}):v,ck=GA.checkEntry(cv,editing&&!editing.todo?editing:null,pend),bits=[];let warn=false;
+    if(timed&&!ck.errs.length&&!(+v.hours>=0&&+v.hours<=GA.MAXD))ck.errs.push("Planned hours look off.");
     if(/^\d{4}-\d{2}-\d{2}$/.test(v.date)&&v.date<=GA.TODAY_S&&v.date>=GA.SEASON_S){
       const wk=GA.WEEK_LIST.find(w=>w.ws===GA.ymd(GA.mondayOf(GA.parseYmd(v.date))));
       if(!GA.isGameDay(v.date)){bits.push("holiday: won't count");warn=true;}
       else if(wk&&wk.final){bits.push("that week's results are out; this changes them");warn=true;}
     }
     if(v.category){bits.push(ck.mapped?"→ "+ck.main:"not in config.js: counts under Others");if(!ck.mapped)warn=true;}
-    if(+v.hours)bits.push(`${fmtH(ck.dayH)}h that day`);
+    if(finishing&&timed)bits.push(`${fmtT(GA.spentOf(v.rowId))} already logged`);else if(+cv.hours)bits.push(`${fmtH(ck.dayH)}h that day`);
+    pend.push(cv);
     if(ck.cNow)bits.push(`courage ${pts(ck.cNow)}, that day ${pts(ck.cDay)}${ck.cDay>GA.C_CAP?` → ${GA.C_CAP} count`:""}`);
     if(ck.oNow)bits.push(`output ${pts(ck.oNow)}`);
     if(ck.cDay>GA.C_CAP)warn=true;
@@ -674,6 +751,11 @@ function validate(strict){
     hintEl.textContent=bits.join(" · ");hintEl.className="ehint"+(warn?" warn":"");
     out.push(Object.assign({},v,{courage:levelsOf(v.courage),output:levelsOf(v.output)}));
   });
+  if(subject&&out.length&&$("#subSum")){
+    const {subs,err}=readSubs(out[0].category);out[0].subs=subs;if(err)errs.push(err);
+    const spent=GA.r2(subs.reduce((a,s)=>a+(s.gone?0:s.hours),0));
+    $("#subSum").textContent=spent||subs.length?`Time spent · ${fmtT(spent)}${+out[0].hours?" of "+fmtT(+out[0].hours):""}`:"No time spent yet";
+  }
   const n=out.length;
   const todo=formMode==="todo";
   $("#fSave").textContent=finishing?(n>1?`Log ${n}`:"Log it"):editing?"Save changes":todo?(n>1?`Add ${n} to-dos`:"Add to-do"):(n>1?`Save ${n} entries`:"Save");
@@ -690,15 +772,17 @@ function submitForm(ev){
       const ids=list.map(v=>v.rowId);
       const rows=list.map(v=>{const o=Object.assign({},v);delete o.rowId;return o;});
       commit(all=>{rows.forEach((v,k)=>{const i=all.findIndex(e=>e.id===ids[k]);if(i<0||!all[i].todo)throw new Error("A to-do is no longer open.");
-        all[i]=Object.assign({},all[i],v,{todo:false,logged_at:stamp});});return all;},
+        GA.finishTask(all,ids[k],v,stamp);});return all;},
         rows.length===1?"GA: done "+GA.describeEntry(rows[0]):`GA: done ${rows.length} to-dos · `+rows.map(GA.describeEntry).join(" | "),ids,rows.length>1?`Logged ${rows.length}`:"Logged");
       ids.forEach(id=>TICKED.delete(id));LAST_NEW=ids;
     }else if(editing){
-      const id=editing.id,v=list[0],wasTodo=!!editing.todo;
-      if(!wasTodo&&!SESSION.has(id))throw new Error("That entry is locked.");
+      const id=editing.id,v=list[0],wasTodo=!!editing.todo,isSub=!!subject,subs=v.subs;delete v.subs;   // the save runs again after the form has closed: keep nothing from it
+      if(subject)(subs||[]).forEach((s,i)=>{if(s.add)s.id=GA.newEntryId()+i.toString(36);});
+      if(!subject&&!SESSION.has(id))throw new Error("That entry is locked.");
       commit(all=>{const i=all.findIndex(e=>e.id===id);if(i<0||(wasTodo&&!all[i].todo))throw new Error("That "+(wasTodo?"to-do":"entry")+" is no longer in the file.");
+        if(isSub)return GA.editTask(all,id,v,subs,stamp);
         all[i]=Object.assign({},all[i],v);return all;},
-        wasTodo?"GA: edit to-do "+GA.describeTodo(v):"GA: edit "+GA.describeEntry(v),[],wasTodo?"To-do updated":"Updated");
+        subject?"GA: edit to-do "+GA.describeTodo(v):"GA: edit "+GA.describeEntry(v),[],subject?"To-do updated":"Updated");
       LAST_NEW=[id];
     }else{
       const rows=list.map(v=>Object.assign({id:GA.newEntryId()},v,{logged_at:stamp},todo?{todo:true}:{}));
@@ -720,13 +804,14 @@ function savedMsg(res,verb){
   if(res.commitError)return verb+" · saved, but the commit failed: "+res.commitError;
   return verb+" · saved";
 }
-async function deleteEntry(id){
+function deleteEntry(id){            // true when it went ahead
   const e=GA.allRows().find(x=>x.id===id);if(!e)return;
-  if(!e.todo&&!SESSION.has(id)){toast("That entry is locked.",true);return;}
-  if(!confirm(e.todo?"Delete this to-do?\n\n"+GA.describeTodo(e):"Delete this entry?\n\n"+GA.describeEntry(e)))return;
+  const task=e.todo||GA.isTask(e),rest=task?GA.kids(id).filter(k=>k.id!==id+GA.OWN):[],over=GA.isOver(e);
+  if(!task&&!SESSION.has(id)){toast("That entry is locked.",true);return;}
+  if(!confirm(task?"Delete this to-do?\n\n"+titleOf(e)+(rest.length?`\n\nThe ${fmtT(GA.r2(rest.reduce((a,k)=>a+(+k.hours||0),0)))} already spent on it stays logged.`:""):over?"Take this time out of Ghost Academy? The over stays in its match.":"Delete this entry?\n\n"+GA.describeEntry(e)))return;
   try{
-    commit(list=>{const i=list.findIndex(x=>x.id===id);if(i<0)throw new Error("That entry is no longer in the file.");list.splice(i,1);return list;},
-      e.todo?"GA: delete to-do "+GA.describeTodo(e):"GA: delete "+GA.describeEntry(e),[],"Deleted");
+    commit(list=>GA.dropRow(list,id),
+      task?"GA: delete to-do "+GA.describeTodo(e):"GA: delete "+GA.describeEntry(e),[],"Deleted");return true;
   }catch(err){toast(String(err&&err.message||err),true);}
 }
 
@@ -791,7 +876,7 @@ function disconnect(){GH.clear();location.reload();}
 let booted=false;
 async function boot(){
   const db=Host.kind==="github"?await Host.loadConfig():LOCAL_DB;
-  GA=makeEngine(db);CFG=GA.CFG;SUBJ=GA.SUBJ;
+  GA=makeEngine(db);CFG=GA.CFG;SUBJ=GA.SUBJ;GOALS=db.goals||{};
   if(Host.kind==="github")await loadEntries(true);    // fail here (bad token) before showing anything
   document.body.classList.remove("setup");$("#setupView").hidden=true;
   if(booted)return;booted=true;
@@ -800,6 +885,7 @@ async function boot(){
    $("#fLegend").innerHTML=`<b>C</b> courage · <b>O</b> output: type a rating per act, 0.25–5 (e.g. <code>5 0.5</code>). `+
      `Courage: max ${GA.C_CAP} a day, <b>${C.full} a week = ${C.max}</b>. Output: <b>${O.full} a week = ${O.max}</b>.`;}
   $("#fCancel").onclick=closeForm;
+  $("#fDelete").onclick=()=>{const id=subject&&subject.id;if(id&&deleteEntry(id))closeForm();};
   $("#fAdd").onclick=()=>addRow(null,true);
   $("#fMode").querySelectorAll("button").forEach(b=>b.onclick=()=>setFormMode(b.dataset.m));
   $("#doneSave").onclick=saveTicked;
@@ -826,5 +912,5 @@ async function boot(){
 }
 /* the Mac app calls this after a background sync changed entries.csv */
 async function refreshFromHost(){if(!booted||!$("#scrim").hidden||PEND.length)return;try{await loadEntries(false);}catch(e){}rerender();}
-window.GAUI={get GA(){return GA},Host,GH,openForm,showTab,refresh:refreshFromHost};
+window.GAUI={get GA(){return GA},get loaded(){return LOADED},commit,mine:id=>SESSION.has(id),Host,GH,openForm,showTab,refresh:refreshFromHost};
 init();
