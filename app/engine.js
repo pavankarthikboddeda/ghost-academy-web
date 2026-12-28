@@ -295,6 +295,8 @@ function pickLevel(LV,u){for(let i=0;i<5;i++)if(u<LV.cum[i])return i+1;return 5;
 const C_CURVE=mkCurve(F.courageCurve,[[1,5],[TOTAL_PLAYERS,0]]);
 const RATING_JIT=Math.max(0,Math.min(1,F.ratingLuck==null?0.3:+F.ratingLuck));
 const CO_SWING=Math.max(0,Math.min(1,F.courageOutputSwing==null?0.5:+F.courageOutputSwing));
+const PEAK=Object.assign({ranks:0,chance:0,hours:1,points:1},F.peakDays);
+const EVEN_FROM=F.evenFrom||"0000",EVEN_LUCK=F.evenLuck==null?0.12:+F.evenLuck;
 const STR_TILT=Math.max(0,Math.min(0.5,F.strengthTilt==null?0.12:+F.strengthTilt));
 const S_CURVE=mkCurve(F.shippingCurve,[[1,3],[TOTAL_PLAYERS,0]]);
 function curveAt(C,rank){
@@ -397,10 +399,17 @@ function ghostDayDetail(id,ds){
   const sd=(+P.jitter||0)*(G.L.noise==null?1:+G.L.noise);
   const z=Math.sqrt(-2*Math.log(1-u1))*Math.cos(2*Math.PI*u2);
   const jit=Math.exp(sd*z-sd*sd/2);
-  let x=G.mean>0?G.mean*G.corr*mult*wd*(ep?ep.depth:1)*heat*jit:0;
+  const peak=ds>=EVEN_FROM&&id<PEAK.ranks&&!ep&&rngFor("pk|"+id+"|"+ds)()<PEAK.chance;      // the few who can have a 300 day
+  let x=G.mean>0?G.mean*G.corr*mult*wd*(ep?ep.depth:1)*heat*jit*(peak?PEAK.hours:1):0;
   if(!(x>0))x=0;if(x>MAXD)x=MAXD;
   const value=Math.min(MAXD,Math.floor(x*4+ur)/4);
-  // courage acts + output items: daily Poisson counts around weekly points/7
+  if(ds>=EVEN_FROM){      // courage and output spread over the week: about a seventh of the ghost's weekly points, a bit more on a good day
+    const er=rngFor("co|"+id+"|"+ds),hot=h=>1+(h-1)*0.35,avgHot=1+(1-G.pEp)*(+P.heaterRate||0)*(hot((1.25+G.boost)/2)-1);
+    const day=(1+form*CO_SWING)*(ep?1-(1-ep.depth)*CO_SWING:1)*G.epCorrCO*hot(heat)/avgHot*(peak?PEAK.points:1)/(id<PEAK.ranks?1+PEAK.chance*(PEAK.points-1):1);
+    const pt=w=>{const s=EVEN_LUCK,n=Math.sqrt(-2*Math.log(1-er()))*Math.cos(2*Math.PI*er());return Math.floor(w/7*day*Math.exp(s*n-s*s/2)*4+er())/4;};
+    return {value,raw:x,ep,heater:heat>1,form,streak,courage:capC(pt(G.cWeek)),shipping:pt(G.sWeek),even:true};
+  }
+  // before that: courage acts + output items: daily Poisson counts around weekly points/7
   // (÷ the mean rating), each rated 1–5, sharing form and episodes.
   const cr=rngFor("cs|"+id+"|"+ds);
   const dayMult=(1+form*CO_SWING)*(ep?1-(1-ep.depth)*CO_SWING:1)*G.epCorrCO;   // form and bad days, softened for courage/output
@@ -431,6 +440,7 @@ function ghostDay(id,ds){return ghostDetail(id,ds).value}
 function ghostSeen(id,ds,now){
   const d=ghostDetail(id,ds),f=ghostFrac(id,ds,now);
   if(f>=1)return {h:d.value,c:d.courage,s:d.shipping};
+  if(d.even){const h=leak(d.value,f),k=d.value>0?h/d.value:f,part=p=>Math.floor(p*k*4+1e-9)/4;return {h,c:part(d.courage),s:part(d.shipping)};}      // in step with its hours
   const seen=a=>a.reduce((s,x)=>s+(x.t<=f?x.lv:0),0);
   return {h:leak(d.value,f),c:capC(seen(d.cActs)),s:seen(d.sActs)};
 }
@@ -746,7 +756,7 @@ function runFastTests(){
   const first=ids.map(id=>ds0.map(ds=>sig(ghostDayDetail(id,ds))));
   const second=ids.slice().reverse().map(id=>ds0.slice().reverse().map(ds=>sig(ghostDayDetail(id,ds))).reverse()).reverse();
   ok(JSON.stringify(first)===JSON.stringify(second),"ghost days are order-independent and pure");
-  ok(ids.every(id=>ds0.every(ds=>{const d=ghostDayDetail(id,ds);return Number.isInteger(d.value*4)&&d.value>=0&&d.value<=MAXD&&Number.isInteger(d.courage)&&d.courage>=0&&d.courage<=C_CAP&&Number.isInteger(d.shipping)&&d.shipping>=0&&d.cActs.every(a=>a.lv>=1&&a.lv<=5);})),"ghost days bounded, courage within the daily cap, ratings 1–5");
+  ok(ids.every(id=>ds0.every(ds=>{const d=ghostDayDetail(id,ds);return Number.isInteger(d.value*4)&&d.value>=0&&d.value<=MAXD&&Number.isInteger(d.courage*4)&&d.courage>=0&&d.courage<=C_CAP&&Number.isInteger(d.shipping*4)&&d.shipping>=0&&(d.even||d.cActs.every(a=>a.lv>=1&&a.lv<=5));})),"ghost days bounded, courage within the daily cap, ratings 1–5");
   // the draw
   const ws0=ymd(mondayOf(parseYmd("2027-01-04")));
   let drawOk=true,stable=true,inWeek=true;
