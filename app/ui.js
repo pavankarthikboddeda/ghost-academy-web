@@ -193,7 +193,24 @@ function applyPending(){
 function nav(prevId,nextId,label,prevOk,nextOk){
   return `<div class="boardnav"><button class="navbtn" id="${prevId}" ${prevOk?"":"disabled"}>‹</button><div class="navlbl">${label}</div><button class="navbtn" id="${nextId}" ${nextOk?"":"disabled"}>›</button></div>`;
 }
-function scrollToYou(listSel){const list=$(listSel);if(!list)return;const you=list.querySelector(".row.you");if(you)list.scrollTop=Math.max(0,you.offsetTop-list.clientHeight/2+you.clientHeight/2);}
+/* the board: the top 10 and the players around you; the rest open on a click */
+let ALL_ROWS=false;
+function foldList(sel){
+  const list=$(sel);if(!list)return;
+  const draw=()=>{
+    list.querySelectorAll(".rest").forEach(x=>x.remove());
+    const rows=[...list.querySelectorAll(".row")],me=rows.findIndex(r=>r.classList.contains("you"));let from=-1;
+    const more=(a,b)=>`<button type="button" class="rest">${a===b?"#"+a:`#${a} to #${b}`}</button>`;
+    rows.forEach((r,i)=>{
+      const keep=ALL_ROWS||i<10||Math.abs(i-me)<=3||r.getAttribute("aria-expanded")==="true";r.classList.toggle("off",!keep);
+      if(!keep&&from<0)from=i;if(keep&&from>=0){r.insertAdjacentHTML("beforebegin",more(from+1,i));from=-1;}
+    });
+    if(from>=0)list.insertAdjacentHTML("beforeend",more(from+1,rows.length));
+    if(ALL_ROWS&&rows.length>10)list.insertAdjacentHTML("beforeend",`<button type="button" class="rest">Show fewer</button>`);
+    list.querySelectorAll(".rest").forEach(b=>b.onclick=()=>{ALL_ROWS=!ALL_ROWS;draw();if(!ALL_ROWS)list.previousElementSibling.scrollIntoView({block:"start"});});
+  };
+  draw();
+}
 function paper(h,c,s){
   // h,c,s = {v: big value html, d: detail, m: marks}
   const box=(name,x,max)=>`<div class="subj"><div class="sh">${name}</div><div class="sv">${x.m}<small> / ${max}</small></div><div class="sd">${x.d}</div><div class="meter"><i style="width:${Math.round(Math.min(1,x.m/max)*100)}%"></i></div></div>`;
@@ -254,22 +271,20 @@ function bindCats(root,rerender){
 }
 
 /* ---- entries (used by Today and Log) ---- */
+/* one line, like a to-do: click it to edit, untick it to send it back to the to-do list */
 function entryHtml(e){
-  const bits=[];
-  if(+e.hours)bits.push(`<span class="pill"><b>${fmtH(e.hours)}h</b> ${esc(e.category||"—")}</span>`);
-  const cl=levelsOf(e.courage),ol=levelsOf(e.output);
-  if(cl.length)bits.push(`<span class="pill c" title="${pts(levelSum(cl))}">courage <b>${cl.join(" + ")}</b></span>`);
-  if(ol.length)bits.push(`<span class="pill s" title="${pts(levelSum(ol))}">output <b>${ol.join(" + ")}</b></span>`);
-  const det=[];
-  if(e.courage_what)det.push("Courage: "+esc(e.courage_what));
-  if(e.output_what)det.push("Output: "+esc(e.output_what));
-  const t=e.logged_at&&e.logged_at.length>=16?e.logged_at.slice(11,16):"";
-  const can=SESSION.has(e.id),over=GA.isOver(e)?overOf(e):null;
-  const acts=can?`<div class="acts">${over?"":`<button data-undo="${esc(e.id)}" title="Move it back to the to-do list">Not done</button>`}<button data-edit="${esc(e.id)}">Edit</button><button class="del" data-del="${esc(e.id)}">Delete</button></div>`
-                :`<div class="lock" title="Only entries made since the app was opened can be changed">🔒 locked${t?" · "+t:""}</div>`;
-  return `<div class="entry${LAST_NEW.includes(e.id)?" new":""}"><div><div class="what">${bits.join("")||"<i>empty</i>"}</div>
-    ${det.length?`<div class="detail">${det.join(" · ")}</div>`:""}
-    ${e.note?`<div class="note">${esc(over?over.who+" · "+over.topic:e.note)}</div>`:""}</div>${acts}</div>`;
+  const can=SESSION.has(e.id)&&Host.kind!=="browser",over=GA.isOver(e)?overOf(e):null,cl=levelsOf(e.courage),ol=levelsOf(e.output),m=[];
+  const title=over?over.topic:titleOf(e),t=e.logged_at&&e.logged_at.length>=16?e.logged_at.slice(11,16):"",what=w=>w&&w!==title?" "+esc(w):"";
+  if(over)m.push(esc(over.who));
+  if(e.category&&e.category!==title)m.push(esc(e.category));
+  if(cl.length)m.push(`<span class="c">courage ${cl.join(" + ")}</span>`+what(e.courage_what));
+  if(ol.length)m.push(`<span class="o">output ${ol.join(" + ")}</span>`+what(e.output_what));
+  const inner=`<span class="ttl">${esc(title)}</span><span class="tmeta">${m.join(" · ")}</span>`;
+  return `<div class="task done log${LAST_NEW.includes(e.id)?" new":""}">
+    ${can&&!over?`<button type="button" class="tcheck on" data-undo="${esc(e.id)}" title="Not done: move it back to the to-do list" aria-label="Not done" aria-pressed="true"></button>`:`<i class="tcheck on still"></i>`}
+    ${can?`<button type="button" class="tmain" data-edit="${esc(e.id)}" title="Edit">${inner}</button>`:`<div class="tmain" title="${esc([e.courage_what,e.output_what].filter(w=>w&&w!==title).join(" · "))}${e.courage_what||e.output_what?"\n":""}Locked${t?" · logged at "+t:""}. Only entries made since the app was opened can be changed.">${inner}</div>`}
+    <span class="ttime">${+e.hours?`<b>${fmtT(+e.hours)}</b>`:""}</span>
+    ${can?`<button type="button" class="tdel" data-del="${esc(e.id)}" title="Delete" aria-label="Delete ${esc(title)}">×</button>`:"<span></span>"}</div>`;
 }
 /* a to-do: tick it, then Save turns the ticked ones into real entries; always editable */
 const TICKED=new Map();          // id -> the day it was ticked on: a late to-do counts there, not on the day it was planned for
@@ -324,10 +339,11 @@ function bindEntryActions(root){
    =========================================================================== */
 /* goals from config.js, by main category; only https links are made clickable */
 let GOALS={};
+function renderGoals(){$("#goalsBody").innerHTML=goalsHtml()||`<div class="empty">No goals yet. Add them under <b>goals</b> in config.js.</div>`;}
 function goalsHtml(){
   const cats=Object.keys(GOALS).filter(c=>Array.isArray(GOALS[c])&&GOALS[c].length);
   if(!cats.length)return "";
-  return `<div class="section-title">Goals</div><div class="goals">${cats.map(c=>`<div class="goal"><span class="gcat">${esc(c)}</span><div>${GOALS[c].map(g=>
+  return `<div class="goals">${cats.map(c=>`<div class="goal"><span class="gcat">${esc(c)}</span><div>${GOALS[c].map(g=>
     `<div class="gname">${esc(g.name)}${/^https:\/\//.test(g.link||"")?` <a href="${esc(g.link)}" target="_blank" rel="noopener noreferrer">${esc(new URL(g.link).hostname.replace(/^www\./,""))} ↗</a>`:""}</div>`).join("")}</div></div>`).join("")}</div>`;
 }
 let selDay=null;
@@ -340,10 +356,11 @@ function renderToday(){
   let html=nav("dPrev","dNext",fmtDs(selDay)+(selDay===TODAY?" · today":""),prevOk,nextOk);
   const dayEntries=GA.entries().filter(e=>e.date===selDay);
   const dayTodos=GA.todos().filter(e=>e.date===selDay||(selDay===TODAY&&e.date<TODAY)).sort((a,b)=>a.date.localeCompare(b.date)||String(a.logged_at).localeCompare(String(b.logged_at)));
-  const todoList=`<div class="section-title tsec"><span>To-do${dayTodos.length?" · "+dayTodos.length:""}</span>${Host.kind==="browser"?"":`<span class="tbtns"><button type="button" class="tadd" data-addtodo="${selDay}">＋ to-do</button><button type="button" class="tadd tlog" data-addlog="${selDay}">＋ log</button></span>`}</div>`+
+  const todoList=`<div class="section-title tsec"><span>To-do${dayTodos.length?" · "+dayTodos.length:""}</span>${Host.kind==="browser"?"":`<span class="tbtns"><button type="button" class="tadd" data-addtodo="${selDay}">＋ to-do</button></span>`}</div>`+
     (dayTodos.length?`<div class="todaylog">${dayTodos.map(todoHtml).join("")}</div>`:`<div class="tnone">Nothing planned. Plan the day, then tick things off as you do them.</div>`);
   const logged=dayHtml(dayEntries,dayTodos);
-  const logList=todoList+(logged?`<div class="section-title">Logged ${selDay===TODAY?"today":"this day"}</div><div class="todaylog">${logged}</div>`:"")+(selDay===TODAY?goalsHtml():"");
+  const logList=todoList+`<div class="section-title tsec"><span>Logged ${selDay===TODAY?"today":"this day"}</span>${Host.kind==="browser"?"":`<span class="tbtns"><button type="button" class="tadd tlog" data-addlog="${selDay}">＋ log</button></span>`}</div>`+
+    (logged?`<div class="todaylog">${logged}</div>`:`<div class="tnone">Nothing logged yet.</div>`);
   if(!GA.isGameDay(selDay)){
     body.innerHTML=html+`<div class="empty">Holiday — no game today.</div>`+logList;bindDayNav();bindEntryActions(body);return;
   }
@@ -370,11 +387,12 @@ function renderToday(){
         <span class="sc" title="${fmtH(r.v)}h">${r.hm}</span><span class="sc" title="${pts(r.c)} courage">${r.cm}</span><span class="sc" title="${pts(r.s)} output">${r.sm}</span>
         <span class="tot">${r.marks}<small class="mk">${fmtH(r.v)}h</small></span></div>`;
     }).join("")}</div>`;
-  body.innerHTML=html;bindDayNav();bindEntryActions(body);bindGhostRows("#todayList",id=>ghostDayHtml(id,selDay,new Date()));scrollToYou("#todayList");
+  body.innerHTML=html;bindDayNav();bindEntryActions(body);bindGhostRows("#todayList",id=>ghostDayHtml(id,selDay,new Date()));foldList("#todayList");
 }
 /* ===========================================================================
    WHAT THE OTHERS DID — entries from data/ghosts.js, under their row
    =========================================================================== */
+let BEST_OPEN=false;
 let LIB=null,openRow=null;       // openRow: the player whose day is open
 async function loadGhosts(){
   try{
@@ -412,7 +430,7 @@ function fieldBestHtml(ds,now){
   const best=[];
   for(let id=0;id<20;id++){const a=GA.ghostActsSeen(id,ds,LIB,now);const fin=a?a.acts.filter(x=>!x.of):[];if(fin.length){const x=fin.slice().sort((p,q)=>q.pt-p.pt)[0];best.push({id,x});}}
   best.sort((a,b)=>b.x.pt-a.x.pt||a.id-b.id);
-  return best.length?`<div class="section-title">Best of the others ${ds===GA.TODAY_S?"today":"this day"}</div><div class="fbest">${best.slice(0,5).map(b=>actHtml(b.x,GA.nameOf(b.id,ds))).join("")}</div>`:"";
+  return best.length?`<div class="section-title"><button type="button" class="fold" id="bestFold" aria-expanded="${BEST_OPEN}">Best of the others ${ds===GA.TODAY_S?"today":"this day"}</button></div><div class="fbest"${BEST_OPEN?"":" hidden"}>${best.slice(0,5).map(b=>actHtml(b.x,GA.nameOf(b.id,ds))).join("")}</div>`:"";
 }
 /* rows open and close on click; html(id) gives what goes under the row */
 function bindGhostRows(sel,html){
@@ -428,6 +446,7 @@ function bindGhostRows(sel,html){
   });
 }
 function bindDayNav(){
+  const f=$("#bestFold");if(f)f.onclick=()=>{BEST_OPEN=!BEST_OPEN;f.setAttribute("aria-expanded",BEST_OPEN);$(".fbest").hidden=!BEST_OPEN;};
   const p=$("#dPrev"),n=$("#dNext");
   if(p)p.onclick=()=>{selDay=GA.ymd(GA.addDays(GA.parseYmd(selDay),-1));renderToday();};
   if(n)n.onclick=()=>{selDay=GA.ymd(GA.addDays(GA.parseYmd(selDay),1));renderToday();};
@@ -475,7 +494,7 @@ function renderWeek(){
   }else{
     html+=`<div class="sealed">Ghost standings are sealed until the draw.</div>`;
   }
-  body.innerHTML=html;bindCats(body,renderWeek);scrollToYou("#weekList");
+  body.innerHTML=html;bindCats(body,renderWeek);foldList("#weekList");
 }
 
 /* ===========================================================================
@@ -522,7 +541,7 @@ function renderResults(){
   if(n)n.onclick=()=>{selWeek++;renderResults();};
   bindCats(body,renderResults);
   bindGhostRows("#resList",id=>ghostWeekHtml(id,R.dates));
-  scrollToYou("#resList");
+  foldList("#resList");
 }
 
 /* ===========================================================================
@@ -882,8 +901,8 @@ function toast(msg,bad){
 /* ===========================================================================
    WIRING
    =========================================================================== */
-const TABS=["today","week","results","record","log"];
-const RENDER={today:renderToday,week:renderWeek,results:renderResults,record:renderRecord,log:renderLog};
+const TABS=["today","week","results","record","goals","log"];
+const RENDER={today:renderToday,week:renderWeek,results:renderResults,record:renderRecord,goals:renderGoals,log:renderLog};
 let currentTab="today";
 function showTab(which){
   currentTab=which;
