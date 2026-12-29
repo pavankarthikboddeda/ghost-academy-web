@@ -272,7 +272,7 @@ function entryHtml(e){
     ${e.note?`<div class="note">${esc(over?over.who+" · "+over.topic:e.note)}</div>`:""}</div>${acts}</div>`;
 }
 /* a to-do: tick it, then Save turns the ticked ones into real entries; always editable */
-const TICKED=new Set();
+const TICKED=new Map();          // id -> the day it was ticked on: a late to-do counts there, not on the day it was planned for
 /* 15m, 1h, 1.5h */
 const fmtT=h=>h>0&&h<1?Math.round(h*60)+"m":fmtH(h)+"h";
 const titleOf=e=>e.note||e.courage_what||e.output_what||e.category||"to-do";
@@ -311,7 +311,7 @@ function bindEntryActions(root){
   root.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{const id=b.dataset.open;OPEN.has(id)?OPEN.delete(id):OPEN.add(id);RENDER[currentTab]();});
   root.querySelectorAll("[data-play]").forEach(b=>b.onclick=()=>{if(window.CK)window.CK.play(b.dataset.play);});
   root.querySelectorAll("[data-edit]").forEach(b=>b.onclick=()=>openForm(GA.allRows().find(e=>e.id===b.dataset.edit)));
-  root.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>{const id=b.dataset.done;TICKED.has(id)?TICKED.delete(id):TICKED.add(id);
+  root.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>{const id=b.dataset.done;TICKED.has(id)?TICKED.delete(id):TICKED.set(id,currentTab==="today"&&selDay?selDay:GA.TODAY_S);
     b.classList.toggle("on",TICKED.has(id));b.setAttribute("aria-pressed",String(TICKED.has(id)));b.closest(".task").classList.toggle("ticked",TICKED.has(id));updateDoneBar();});
   root.querySelectorAll("[data-undo]").forEach(b=>b.onclick=()=>undoDone(b.dataset.undo));
   root.querySelectorAll("[data-addtodo]").forEach(b=>b.onclick=()=>openForm(null,"todo",b.dataset.addtodo));
@@ -361,16 +361,71 @@ function renderToday(){
     <div class="you-mid"><div class="name">${esc(me.name)}</div>${gap}${capNote}</div>
     <div class="you-total"><div class="n">${me.marks}<span class="of">/${GA.PAPER_MAX}</span></div><div class="lbl">marks today</div></div></div>`;
   html+=paper({m:me.hm,d:`${fmtH(me.v)}h of ${SUBJ.hours.fullDay}`},{m:me.cm,d:`${pts(me.c)} of ${GA.r2(GA.courageFull(1))}`},{m:me.sm,d:`${pts(me.s)} of ${GA.r2(GA.outputFull(1))}`});
-  html+=logList;
+  html+=logList+fieldBestHtml(selDay,now);
   html+=`<div class="list-head r6"><span class="r-num">Rank</span><span>Name</span><span class="sc" title="Hours marks">H</span><span class="sc" title="Courage marks">C</span><span class="sc" title="Output marks">O</span><span class="r-num">Total</span></div>
     <div class="list" id="todayList">${rows.map(r=>{
-      const c=["row","r6"];if(r.me)c.push("you");if(r.rank<=3)c.push("top3");if(!r.me&&GA.isGhosted(r.id))c.push("ghosted");
+      const c=["row","r6"];if(r.me)c.push("you");if(r.rank<=3)c.push("top3");if(!r.me&&GA.isGhosted(r.id,selDay))c.push("ghosted");
       const roll=r.me?"":`<span class="id">#${String(r.id).padStart(3,"0")}</span>`;
-      return `<div class="${c.join(" ")}"><span class="rank">${r.rank}</span><span class="nm">${esc(r.name)}${roll}</span>
+      return `<div class="${c.join(" ")}"${r.me?"":` data-g="${r.id}" data-n="${esc(r.name)}"`}><span class="rank">${r.rank}</span><span class="nm">${esc(r.name)}${roll}</span>
         <span class="sc" title="${fmtH(r.v)}h">${r.hm}</span><span class="sc" title="${pts(r.c)} courage">${r.cm}</span><span class="sc" title="${pts(r.s)} output">${r.sm}</span>
         <span class="tot">${r.marks}<small class="mk">${fmtH(r.v)}h</small></span></div>`;
     }).join("")}</div>`;
-  body.innerHTML=html;bindDayNav();bindEntryActions(body);scrollToYou("#todayList");
+  body.innerHTML=html;bindDayNav();bindEntryActions(body);bindGhostRows("#todayList",id=>ghostDayHtml(id,selDay,new Date()));scrollToYou("#todayList");
+}
+/* ===========================================================================
+   WHAT THE OTHERS DID — entries from data/ghosts.js, under their row
+   =========================================================================== */
+let LIB=null,openRow=null;       // openRow: the player whose day is open
+async function loadGhosts(){
+  try{
+    if(Host.kind==="github"){
+      const f=await GH.read(GH.settings(),"data/ghosts.js");if(!f.text)return;
+      const w={};new Function("window",f.text)(w);LIB=w.GHOSTS||null;
+    }else await new Promise((ok,no)=>{const s=document.createElement("script");s.src="../data/ghosts.js";s.onload=()=>{LIB=window.GHOSTS||null;ok();};s.onerror=no;document.head.appendChild(s);});
+    if(LIB&&$("#scrim").hidden)rerender();
+  }catch(e){console.warn("ghosts.js",e);}
+}
+const actHtml=(a,name)=>`<div class="act"><span class="ax">${a.k==="o"?"output":"courage"}</span><span>${name?`<b>${esc(name)}</b> `:""}${esc(a.t)}${a.real?` <i>true story</i>`:""}</span><span class="ap">${a.of?`<i>in progress</i> ${GA.r2(a.pt)} of ${GA.r2(a.of)}`:pts(a.pt)}</span></div>`;
+function ghostDayHtml(id,ds,now){
+  const a=GA.ghostActsSeen(id,ds,LIB,now);if(!a)return "";
+  const g=GA.ghostSeen(id,ds,now),k=GA.ghostDetail(id,ds).value?g.h/GA.ghostDetail(id,ds).value:0;
+  const hrs=k>=1?a.hours.map(([w,v])=>`${esc(w)} ${fmtH(v)}h`).join(" · "):a.hours.map(([w])=>esc(w)).join(" · ");
+  const big=a.acts.slice().sort((x,y)=>y.pt-x.pt);
+  let yest="";      // while today is still filling up, the day before is there too
+  if(k<1){const y=GA.ymd(GA.addDays(GA.parseYmd(ds),-1)),b=GA.isGameDay(y)&&GA.ghostActs(id,y,LIB);
+    if(b&&b.acts.length)yest=`<p class="when">Yesterday</p>${b.acts.slice().sort((p,q)=>q.pt-p.pt).map(x=>actHtml(x)).join("")}<p class="hrs">${b.hours.map(([w,v])=>`${esc(w)} ${fmtH(v)}h`).join(" · ")}</p>`;}
+  return `<div class="gday"><p class="who">${esc(a.who)}</p>${yest?`<p class="when">Today so far</p>`:""}${big.map(x=>actHtml(x)).join("")||`<p class="who">Nothing yet ${ds===GA.TODAY_S?"today":"this day"}.</p>`}
+    <p class="hrs">${hrs}</p>${yest}<p class="mind">${esc(a.mind)}</p></div>`;
+}
+function ghostWeekHtml(id,dates){
+  const all=dates.map(ds=>GA.isGameDay(ds)?GA.ghostActs(id,ds,LIB):null).filter(Boolean);if(!all.length)return "";
+  const top=all.flatMap(d=>d.acts).sort((a,b)=>b.pt-a.pt).slice(0,8);
+  return `<div class="gday"><p class="who">${esc(all[0].who)}</p>${top.map(x=>actHtml(x)).join("")}<p class="mind">${esc(all[all.length-1].mind)}</p></div>`;
+}
+/* the best of the day so far: one each from the players who did the biggest things */
+function fieldBestHtml(ds,now){
+  if(!LIB)return "";
+  if(ds===GA.TODAY_S&&now){      // early in the day little is finished: show yesterday's until five players have something worth 1
+    let n=0;for(let id=0;id<20;id++){const a=GA.ghostActsSeen(id,ds,LIB,now);if(a&&a.acts.some(x=>!x.of&&x.pt>=1))n++;}
+    if(n<5){const y=GA.ymd(GA.addDays(GA.parseYmd(ds),-1));if(GA.ghostActs(0,y,LIB))return fieldBestHtml(y,now).replace("this day","yesterday");}
+  }
+  const best=[];
+  for(let id=0;id<20;id++){const a=GA.ghostActsSeen(id,ds,LIB,now);const fin=a?a.acts.filter(x=>!x.of):[];if(fin.length){const x=fin.slice().sort((p,q)=>q.pt-p.pt)[0];best.push({id,x});}}
+  best.sort((a,b)=>b.x.pt-a.x.pt||a.id-b.id);
+  return best.length?`<div class="section-title">Best of the others ${ds===GA.TODAY_S?"today":"this day"}</div><div class="fbest">${best.slice(0,5).map(b=>actHtml(b.x,GA.nameOf(b.id,ds))).join("")}</div>`:"";
+}
+/* rows open and close on click; html(id) gives what goes under the row */
+function bindGhostRows(sel,html){
+  const list=$(sel);if(!list||!LIB)return;
+  list.querySelectorAll(".row[data-g]").forEach(row=>{
+    const id=+row.dataset.g,inner=()=>html(id);
+    if(!GA.nameOf(id)||!LIB.players[row.dataset.n]||!inner())return;
+    row.classList.add("opens");row.tabIndex=0;row.setAttribute("role","button");
+    const set=on=>{const nx=row.nextElementSibling;if(nx&&nx.classList.contains("gday"))nx.remove();row.setAttribute("aria-expanded",on);if(on)row.insertAdjacentHTML("afterend",inner());};
+    const flip=()=>{const on=row.getAttribute("aria-expanded")!=="true";if(on)list.querySelectorAll('.row[aria-expanded="true"]').forEach(r=>{r.setAttribute("aria-expanded",false);const n=r.nextElementSibling;if(n&&n.classList.contains("gday"))n.remove();});openRow=on?id:null;set(on);};
+    row.onclick=flip;row.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();flip();}};
+    set(openRow===id);
+  });
 }
 function bindDayNav(){
   const p=$("#dPrev"),n=$("#dNext");
@@ -454,10 +509,10 @@ function renderResults(){
   html+=catSplitHtml(R.dates,me.drawn,false);
   html+=`<div class="list-head r7"><span class="r-num">Rank</span><span>Name</span><span class="h-dots">Drawn</span><span class="sc" title="Hours marks">H</span><span class="sc" title="Courage marks">C</span><span class="sc" title="Output marks">O</span><span class="r-num">Total</span></div>
     <div class="list" id="resList">${R.rows.map(r=>{
-      const c=["row","r7"];if(r.me)c.push("you");if(r.rank<=3)c.push("top3");if(!r.me&&GA.isGhosted(r.id))c.push("ghosted");
+      const c=["row","r7"];if(r.me)c.push("you");if(r.rank<=3)c.push("top3");if(!r.me&&GA.isGhosted(r.id,W.ws))c.push("ghosted");
       const roll=r.me?"":`<span class="id">#${String(r.id).padStart(3,"0")}</span>`;
       const dots=R.dates.map((ds,i)=>`<i class="dot${r.drawn.has(ds)?" on":""}${R.game[i]?"":" off"}" title="${GA.dowOf(ds)} ${fmtH(r.vals[i])}h${r.drawn.has(ds)?" · drawn":""}"></i>`).join("");
-      return `<div class="${c.join(" ")}"><span class="rank">${r.rank}</span><span class="nm">${esc(r.name)}${roll}</span><span class="dots">${dots}</span>
+      return `<div class="${c.join(" ")}"${r.me?"":` data-g="${r.id}" data-n="${esc(r.name)}"`}><span class="rank">${r.rank}</span><span class="nm">${esc(r.name)}${roll}</span><span class="dots">${dots}</span>
         <span class="sc" title="${fmtH(r.score)}h drawn">${r.hm}</span><span class="sc" title="${pts(r.courage)} courage">${r.cm}</span><span class="sc" title="${pts(r.shipping)} output">${r.sm}</span>
         <span class="tot">${r.marks}<small class="mk">${fmtH(r.score)}h</small></span></div>`;
     }).join("")}</div>`;
@@ -466,6 +521,7 @@ function renderResults(){
   if(p)p.onclick=()=>{selWeek--;renderResults();};
   if(n)n.onclick=()=>{selWeek++;renderResults();};
   bindCats(body,renderResults);
+  bindGhostRows("#resList",id=>ghostWeekHtml(id,R.dates));
   scrollToYou("#resList");
 }
 
@@ -681,14 +737,15 @@ function setFormMode(m){
 /* the bar at the bottom while to-dos are ticked */
 function updateDoneBar(){
   const open=new Set(GA.todos().map(e=>e.id));
-  [...TICKED].forEach(id=>{if(!open.has(id))TICKED.delete(id);});
+  [...TICKED.keys()].forEach(id=>{if(!open.has(id))TICKED.delete(id);});
   const n=TICKED.size;$("#doneBar").hidden=!n;
   if(n){$("#doneN").textContent=plural(n,"to-do")+" ticked";$("#doneSave").textContent=n>1?`Log ${n}`:"Log it";}
 }
 /* Save: log the ticked to-dos in one commit; if any still needs hours or a
    rating, open them all in the form to fill in first */
 function saveTicked(){
-  const ts=GA.todos().filter(e=>TICKED.has(e.id)&&e.date<=GA.TODAY_S).sort((a,b)=>a.date.localeCompare(b.date));
+  const ts=GA.todos().filter(e=>TICKED.has(e.id)&&e.date<=GA.TODAY_S).sort((a,b)=>a.date.localeCompare(b.date))
+    .map(e=>{const on=TICKED.get(e.id);return on>e.date?Object.assign({},e,{date:on}):e;}),on=Object.fromEntries(ts.map(t=>[t.id,t.date]));
   if(!ts.length){toast("Those are planned for later days.",true);return;}
   const pend=[];let bad=false;
   for(const t of ts){const v=Object.assign({},t,{todo:false});if(GA.checkEntry(v,null,pend).errs.length)bad=true;pend.push(v);}
@@ -696,7 +753,7 @@ function saveTicked(){
   const ids=ts.map(t=>t.id),stamp=GA.stampNow();
   try{
     commit(all=>{ids.forEach(id=>{const i=all.findIndex(e=>e.id===id);if(i<0||!all[i].todo)throw new Error("A to-do is no longer open.");
-      GA.finishTask(all,id,null,stamp);});return all;},
+      GA.finishTask(all,id,{date:on[id]},stamp);});return all;},
       ids.length===1?"GA: done "+GA.describeEntry(ts[0]):`GA: done ${ids.length} to-dos · `+ts.map(GA.describeEntry).join(" | "),ids,ids.length>1?`Logged ${ids.length}`:"Logged");
     LAST_NEW=ids;TICKED.clear();updateDoneBar();rerender();
   }catch(e){toast(String(e&&e.message||e),true);}
@@ -901,7 +958,7 @@ async function boot(){
     try{await loadEntries(true);}
     catch(e){toast("Couldn't read entries.csv: "+(e&&e.message||e),true);}
   }
-  showTab("today");
+  showTab("today");loadGhosts();
   // refresh: every 10 min (ghosts keep posting), and when the window comes back
   if(!CFG.asOfDate)setInterval(()=>{if($("#scrim").hidden)rerender();},600000);
   document.addEventListener("visibilitychange",async()=>{

@@ -419,3 +419,19 @@ button.ttime::after{content:"";display:inline-block;width:5px;height:5px;margin:
   .tmain{flex-direction:column;gap:0;padding:5px 0;}.tmain>span{max-width:100%;}.tmeta{flex:none;}.tmeta:empty{display:none;}
   .sub{grid-template-columns:minmax(0,1.3fr) 60px minmax(0,1fr) 28px;}.sub input{font-size:16px;padding:6px 2px;}
 }
+
+/* what the others did: opens under a row, plain text on the paper */
+.row.opens{cursor:pointer}
+.row.opens:hover .nm,.row.opens[aria-expanded="true"] .nm{color:var(--gold)}
+.row.opens:focus-visible{outline:1px solid var(--gold);outline-offset:-1px}
+.gday,.fbest{padding:6px 24px 16px;font-size:15px;line-height:1.45}
+.gday{border-bottom:1px solid var(--rule)}
+.gday p{margin:4px 0}
+.act{display:grid;grid-template-columns:62px 1fr auto;gap:10px;padding:3px 0;align-items:baseline}
+.act .ax{color:var(--ink-soft);font-size:13px}
+.act .ap{color:var(--gold);font-variant-numeric:tabular-nums lining-nums}
+.act i{color:var(--ink-soft);font-size:13px}
+.act b{color:var(--maroon-deep);font-weight:600}
+.gday .who,.gday .hrs{color:var(--ink-soft);font-size:14px}
+.gday .mind{font-style:italic;margin-top:8px}
+.gday .when{color:var(--maroon);font-size:14px;margin-top:10px}
