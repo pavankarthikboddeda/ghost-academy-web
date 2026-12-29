@@ -1,7 +1,8 @@
 /* ===========================================================================
    GHOST ACADEMY — UI
    Tabs: Today (daily hours game) · This Week (live, sealed) · Results
-   (finished weeks, 360-mark paper) · My Record · Log (all entries).
+   (finished weeks, 360-mark paper) · My Record · Log (all entries)
+   · Siri (Mac: notes from the Reminders list "Logs", waiting for numbers).
    Data: data/entries.csv. On the Mac it goes through the app's bridge (local
    file + git); on the phone through the GitHub contents API (see Host).
    Only entries created since the app was opened can be edited or deleted.
@@ -79,11 +80,12 @@ const Host=(()=>{
     save:async(csv,message,created)=>{
       const r=await h.postMessage({op:"save",csv,message,created:[].concat(created||[]).join(",")});
       if(r&&r.conflict)throw new Conflict("entries.csv changed (synced from the other device)");
-      return r;}};
+      return r;},
+    notes:async()=>(await h.postMessage({op:"notes"})).notes,tick:ids=>h.postMessage({op:"tick",ids})};
   const readFile=()=>fetch("../data/entries.csv",{cache:"no-store"}).then(r=>r.ok?r.text():"").catch(()=>"");
   if(/[?&]mock=1/.test(location.search)){
-    let mem=null;
-    return {kind:"mock",
+    let mem=null,notes=[["m1","Add talk to the washing machine guy",36e5],["m2","sang for 30 minutes",864e5]].map(([id,text,ago])=>({id,text,at:Date.now()-ago}));
+    return {kind:"mock",notes:async()=>notes,tick:async ids=>{notes=notes.filter(n=>!ids.includes(n.id));},
       load:async()=>{if(mem==null)mem=await readFile();return {csv:mem,sessionIds:SESS.get(),where:"mock (in memory)"};},
       save:async(csv,message,created)=>{mem=csv;[].concat(created||[]).forEach(SESS.add);return {ok:true,commit:"mock000",message};}};
   }
@@ -298,24 +300,29 @@ const OPEN=new Set();              // to-dos whose time entries are showing
 /* one line per to-do, open or finished; click it to edit */
 function todoHtml(e){
   const done=!e.todo,title=titleOf(e),plan=GA.plannedOf(e),kids=GA.kids(e.id),spent=GA.spentOf(e.id),ro=Host.kind==="browser",open=OPEN.has(e.id)&&kids.length;
-  const cl=levelsOf(e.courage),ol=levelsOf(e.output),late=!done&&e.date<GA.TODAY_S,ahead=!done&&e.date>GA.TODAY_S,on=done||TICKED.has(e.id);
+  const got=GA.tallyOf(e.id),own=done&&kids.length===1&&kids[0].id===e.id+GA.OWN,late=!done&&e.date<GA.TODAY_S,ahead=!done&&e.date>GA.TODAY_S,on=done||TICKED.has(e.id);
   const m=[];
   if(late)m.push(`<span class="late">${fmtD(GA.parseYmd(e.date))}</span>`);
   if(e.category&&e.category!==title)m.push(esc(e.category));
-  if(cl.length||e.courage_what)m.push(`<span class="c">courage${cl.length?" "+cl.join(" + "):""}</span>`+(e.courage_what&&e.courage_what!==title?" "+esc(e.courage_what):""));
-  if(ol.length||e.output_what)m.push(`<span class="o">output${ol.length?" "+ol.join(" + "):""}</span>`+(e.output_what&&e.output_what!==title?" "+esc(e.output_what):""));
-  const time=spent?`<b>${fmtT(spent)}</b>${plan?" / "+fmtT(plan):""}`:plan?fmtT(plan):"";
+  /* with entries: what they add up to / the plan, like the time; without: the plan */
+  for(const [k,c,n] of [["courage","c",got.c],["output","o",got.o]]){
+    const l=levelsOf(e[k]),p=levelSum(l),w=e[k+"_what"],num=!kids.length||(own&&n===p)?l.join(" + "):n||p?n+(p?" / "+p:""):"";
+    if(num||w)m.push(`<span class="${c}">${k}${num?" "+num:""}</span>`+(w&&w!==title?" "+esc(w):""));
+  }
+  const time=kids.length?`<b>${spent?fmtT(spent):"0m"}</b>${plan&&!(own&&spent===plan)?" / "+fmtT(plan):""}`:plan?fmtT(plan):"";
   return `<div class="task${done?" done":TICKED.has(e.id)?" ticked":""}${LAST_NEW.includes(e.id)?" new":""}">
-    <button type="button" class="tcheck${on?" on":""}" ${done?`data-undo="${esc(e.id)}" title="Move it back to the to-do list" aria-label="Not done"`:`data-done="${esc(e.id)}" title="${ahead?"Planned for a later day":"Tick it, then press Log it"}" aria-label="Done"`} aria-pressed="${on}"${ahead||ro?" disabled":""}></button>
+    <button type="button" class="tcheck${on?" on":""}" ${done?`data-undo="${esc(e.id)}" title="Move it back to the to-do list" aria-label="Not done"`:`data-done="${esc(e.id)}" title="${ahead?"Planned for a later day":kids.length?"Done: its entries are already counted":"Tick it, then press Log it"}" aria-label="Done"`} aria-pressed="${on}"${ahead||ro?" disabled":""}></button>
     <button type="button" class="tmain" data-edit="${esc(e.id)}" title="Edit"><span class="ttl">${esc(title)}</span><span class="tmeta">${m.join(" · ")}</span></button>
     ${kids.length?`<button type="button" class="ttime" data-open="${esc(e.id)}" aria-expanded="${!!open}" title="${plural(kids.length,"entry")}">${time}</button>`:`<span class="ttime">${time}</span>`}
     ${done||ro?"<span></span>":`<button type="button" class="tplay" data-play="${esc(e.id)}" title="Play an over for this" aria-label="Play an over for ${esc(title)}"></button>`}
-    ${open?`<div class="tkids">${kids.map(k=>`<div><span>${fmtD(GA.parseYmd(k.date))}</span><span>${esc(kidLabel(k))}</span><span>${fmtT(+k.hours||0)}</span></div>`).join("")}</div>`:""}</div>`;
+    ${open?`<div class="tkids">${kids.map(k=>`<div><span>${fmtD(GA.parseYmd(k.date))}</span><span>${[esc(kidLabel(k)),...rated(k)].join(" · ")}</span><span>${+k.hours?fmtT(+k.hours):""}</span></div>`).join("")}</div>`:""}</div>`;
 }
+/* an entry's own courage and output */
+const rated=e=>[["courage","c"],["output","o"]].filter(([k])=>levelSum(e[k])).map(([k,c])=>`<span class="${c}">${k} ${levelsOf(e[k]).join(" + ")}</span>`+(e[k+"_what"]?" "+esc(e[k+"_what"]):""));
 /* time spent on a to-do that isn't on the same page: one line, opens the to-do */
 function kidHtml(e){
   const p=GA.allRows().find(x=>x.id===e.parent),live=p&&!p.gone;
-  return `<div class="task kid"><i></i><${live?`button type="button" data-edit="${esc(p.id)}" title="Edit"`:"div"} class="tmain"><span class="ttl">${esc(p?titleOf(p):kidLabel(e))}</span><span class="tmeta">${[p?kidLabel(e):"",e.category].filter(Boolean).map(esc).join(" · ")}</span></${live?"button":"div"}><span class="ttime"><b>${fmtT(+e.hours||0)}</b></span><span></span></div>`;
+  return `<div class="task kid"><i></i><${live?`button type="button" data-edit="${esc(p.id)}" title="Edit"`:"div"} class="tmain"><span class="ttl">${esc(p?titleOf(p):kidLabel(e))}</span><span class="tmeta">${[p?kidLabel(e):"",e.category].filter(Boolean).map(esc).concat(rated(e)).join(" · ")}</span></${live?"button":"div"}><span class="ttime">${+e.hours?`<b>${fmtT(+e.hours)}</b>`:""}</span><span></span></div>`;
 }
 /* logged rows for a day; time whose to-do is among `shown` is already inside it */
 function dayHtml(list,shown){
@@ -326,7 +333,9 @@ function bindEntryActions(root){
   root.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{const id=b.dataset.open;OPEN.has(id)?OPEN.delete(id):OPEN.add(id);RENDER[currentTab]();});
   root.querySelectorAll("[data-play]").forEach(b=>b.onclick=()=>{if(window.CK)window.CK.play(b.dataset.play);});
   root.querySelectorAll("[data-edit]").forEach(b=>b.onclick=()=>openForm(GA.allRows().find(e=>e.id===b.dataset.edit)));
-  root.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>{const id=b.dataset.done;TICKED.has(id)?TICKED.delete(id):TICKED.set(id,currentTab==="today"&&selDay?selDay:GA.TODAY_S);
+  root.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>{const id=b.dataset.done,day=currentTab==="today"&&selDay?selDay:GA.TODAY_S;
+    if(GA.kids(id).length){saveTicked(new Map([[id,day]]));return;}      // its time is already logged, so there is nothing to check: done at once
+    TICKED.has(id)?TICKED.delete(id):TICKED.set(id,day);
     b.classList.toggle("on",TICKED.has(id));b.setAttribute("aria-pressed",String(TICKED.has(id)));b.closest(".task").classList.toggle("ticked",TICKED.has(id));updateDoneBar();});
   root.querySelectorAll("[data-undo]").forEach(b=>b.onclick=()=>undoDone(b.dataset.undo));
   root.querySelectorAll("[data-addtodo]").forEach(b=>b.onclick=()=>openForm(null,"todo",b.dataset.addtodo));
@@ -362,7 +371,7 @@ function renderToday(){
   const logList=todoList+`<div class="section-title tsec"><span>Logged ${selDay===TODAY?"today":"this day"}</span>${Host.kind==="browser"?"":`<span class="tbtns"><button type="button" class="tadd tlog" data-addlog="${selDay}">＋ log</button></span>`}</div>`+
     (logged?`<div class="todaylog">${logged}</div>`:`<div class="tnone">Nothing logged yet.</div>`);
   if(!GA.isGameDay(selDay)){
-    body.innerHTML=html+`<div class="empty">Holiday — no game today.</div>`+logList;bindDayNav();bindEntryActions(body);return;
+    body.innerHTML=html+`<div class="empty">Holiday — no game today.</div>`+dareHtml(selDay)+logList;bindDayNav();bindEntryActions(body);return;
   }
   const rows=GA.dayResults(selDay,null,new Date()),me=rows.find(r=>r.me);
   const ghosts=rows.filter(r=>!r.me);
@@ -377,8 +386,8 @@ function renderToday(){
   html+=`<div class="you-card"><div class="you-rank">#${me.rank}<small>OF ${rows.length}</small></div>
     <div class="you-mid"><div class="name">${esc(me.name)}</div>${gap}${capNote}</div>
     <div class="you-total"><div class="n">${me.marks}<span class="of">/${GA.PAPER_MAX}</span></div><div class="lbl">marks today</div></div></div>`;
-  html+=paper({m:me.hm,d:`${fmtH(me.v)}h of ${SUBJ.hours.fullDay}`},{m:me.cm,d:`${pts(me.c)} of ${GA.r2(GA.courageFull(1))}`},{m:me.sm,d:`${pts(me.s)} of ${GA.r2(GA.outputFull(1))}`});
-  html+=logList+fieldBestHtml(selDay,now);
+  html+=paper({m:me.hm,d:`${fmtH(me.v)}h of ${SUBJ.hours.fullDay}`},{m:me.cm,d:`${pts(me.c)} of ${GA.r2(GA.courageDay())}`},{m:me.sm,d:`${pts(me.s)} of ${GA.r2(GA.outputDay())}`});
+  html+=dareHtml(selDay)+logList+fieldBestHtml(selDay,now);
   html+=`<div class="list-head r6"><span class="r-num">Rank</span><span>Name</span><span class="sc" title="Hours marks">H</span><span class="sc" title="Courage marks">C</span><span class="sc" title="Output marks">O</span><span class="r-num">Total</span></div>
     <div class="list" id="todayList">${rows.map(r=>{
       const c=["row","r6"];if(r.me)c.push("you");if(r.rank<=3)c.push("top3");if(!r.me&&GA.isGhosted(r.id,selDay))c.push("ghosted");
@@ -420,17 +429,57 @@ function ghostWeekHtml(id,dates){
   const top=all.flatMap(d=>d.acts).sort((a,b)=>b.pt-a.pt).slice(0,8);
   return `<div class="gday"><p class="who">${esc(all[0].who)}</p>${top.map(x=>actHtml(x)).join("")}<p class="mind">${esc(all[all.length-1].mind)}</p></div>`;
 }
-/* the best of the day so far: one each from the players who did the biggest things */
+/* ===========================================================================
+   DARE OF THE DAY — one dare, whose idea it was, and a playlist video, from data/dares.js
+   =========================================================================== */
+let DARES=null;
+async function loadDares(){
+  try{
+    if(Host.kind==="github"){
+      const f=await GH.read(GH.settings(),"data/dares.js");if(!f.text)return;
+      const w={};new Function("window",f.text)(w);DARES=w.DARES||null;
+    }else await new Promise((ok,no)=>{const s=document.createElement("script");s.src="../data/dares.js";s.onload=()=>{DARES=window.DARES||null;ok();};s.onerror=no;document.head.appendChild(s);});
+    if(DARES&&$("#scrim").hidden)rerender();
+  }catch(e){console.warn("dares.js",e);}
+}
+/* the next dare each day, round and round; no skipping */
+function dareOf(ds){
+  const L=DARES&&DARES.list;if(!L||!L.length||ds<DARES.from)return null;
+  const n=Math.round((GA.parseYmd(ds)-GA.parseYmd(DARES.from))/864e5);
+  return L[n%L.length];
+}
+let DARE_OPEN=false;             // closed each time the app opens
+function dareHtml(ds){
+  const d=dareOf(ds);if(!d)return "";
+  const link=(u,t)=>`<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(t)} ↗</a>`,own=d.from.startsWith("Video: ");
+  const meta=d.min?fmtT(d.min/60):"no set time";
+  return `<div class="section-title"><button type="button" class="fold dfold" id="dareFold" aria-expanded="${DARE_OPEN}"><span>Dare ${ds===GA.TODAY_S?"of the day":"that day"}</span><span class="dpeek">${esc(d.name)}</span></button></div>
+    <div class="dare"${DARE_OPEN?"":" hidden"}><p class="dname">${esc(d.name)}</p><p class="ddo">${esc(d.do)}</p><p class="dsm"><i>You win if:</i> ${esc(d.win)}</p><p class="dsm"><i>Small version:</i> ${esc(d.small)}</p>
+    ${own?"":`<p class="dfrom">Idea from: ${d.url?link(d.url,d.from):esc(d.from)}</p>`}<p class="dfrom">Today's video: ${own?link(d.url,d.from.slice(7)):link("https://www.youtube.com/watch?v="+d.v,d.vt)}</p>
+    <p class="dmeta"><span>${meta}</span>${Host.kind==="browser"||ds!==GA.TODAY_S?"":`<button type="button" data-dare="do">Take it</button><button type="button" data-dare="small">Take smaller</button>`}</p></div>`;
+}
+function bindDare(){
+  const f=$("#dareFold");if(f)f.onclick=()=>{DARE_OPEN=!DARE_OPEN;f.setAttribute("aria-expanded",DARE_OPEN);$(".dare").hidden=!DARE_OPEN;};
+  document.querySelectorAll("[data-dare]").forEach(b=>b.onclick=()=>{
+    const ds=selDay,d=dareOf(ds);if(!d)return;const small=b.dataset.dare==="small";
+    openForm(null,"todo",ds);           // filled in like a to-do; nothing is saved until you press save
+    const set=(k,v)=>{const i=$(`#fRows [data-k="${k}"]`);if(i&&v){i.value=v;i.dispatchEvent(new Event("input",{bubbles:true}));}};
+    set("note",d.name+": "+(small?d.small:d.do));set("category",d.area);set("hours",small||!d.min?"":GA.r2(Math.max(.25,Math.round(d.min/15)/4)));
+  });
+}
+/* the best of the day so far: the players with the most courage + output on the board, with the same marks as the board and their two biggest acts */
+function fieldBest(ds,now){
+  return GA.dayResults(ds,null,now).filter(r=>!r.me&&r.id<20&&r.cm+r.sm>0).map(r=>{const a=GA.ghostActsSeen(r.id,ds,LIB,now);return {r,acts:a?a.acts.slice().sort((p,q)=>q.pt-p.pt).slice(0,2):[]};})
+    .filter(b=>b.acts.length).sort((a,b)=>(b.r.cm+b.r.sm)-(a.r.cm+a.r.sm)||a.r.rank-b.r.rank);
+}
 function fieldBestHtml(ds,now){
   if(!LIB)return "";
-  if(ds===GA.TODAY_S&&now){      // early in the day little is finished: show yesterday's until five players have something worth 1
-    let n=0;for(let id=0;id<20;id++){const a=GA.ghostActsSeen(id,ds,LIB,now);if(a&&a.acts.some(x=>!x.of&&x.pt>=1))n++;}
-    if(n<5){const y=GA.ymd(GA.addDays(GA.parseYmd(ds),-1));if(GA.ghostActs(0,y,LIB))return fieldBestHtml(y,now).replace("this day","yesterday");}
+  let best=fieldBest(ds,now),when=ds===GA.TODAY_S?"today":"this day";
+  if(ds===GA.TODAY_S&&now&&best.filter(b=>b.r.cm+b.r.sm>=20).length<5){      // early in the day little is done: show yesterday's until five players have something
+    const y=GA.ymd(GA.addDays(GA.parseYmd(ds),-1));if(GA.isGameDay(y)&&GA.ghostActs(0,y,LIB)){best=fieldBest(y,now);when="yesterday";}
   }
-  const best=[];
-  for(let id=0;id<20;id++){const a=GA.ghostActsSeen(id,ds,LIB,now);const fin=a?a.acts.filter(x=>!x.of):[];if(fin.length){const x=fin.slice().sort((p,q)=>q.pt-p.pt)[0];best.push({id,x});}}
-  best.sort((a,b)=>b.x.pt-a.x.pt||a.id-b.id);
-  return best.length?`<div class="section-title"><button type="button" class="fold" id="bestFold" aria-expanded="${BEST_OPEN}">Best of the others ${ds===GA.TODAY_S?"today":"this day"}</button></div><div class="fbest"${BEST_OPEN?"":" hidden"}>${best.slice(0,5).map(b=>actHtml(b.x,GA.nameOf(b.id,ds))).join("")}</div>`:"";
+  const row=({r,acts})=>`<div class="act best"><span><b>${esc(r.name)}</b> ${acts.map(x=>esc(x.t)+(x.of?` <i>(in progress)</i>`:"")).join(" · ")}</span><span class="ap">${[r.cm?`<span class="c">courage ${r.cm}</span>`:"",r.sm?`<span class="o">output ${r.sm}</span>`:""].filter(Boolean).join(" · ")}</span></div>`;
+  return best.length?`<div class="section-title"><button type="button" class="fold" id="bestFold" aria-expanded="${BEST_OPEN}">Best of the others ${when}</button></div><div class="fbest"${BEST_OPEN?"":" hidden"}>${best.slice(0,5).map(row).join("")}</div>`:"";
 }
 /* rows open and close on click; html(id) gives what goes under the row */
 function bindGhostRows(sel,html){
@@ -446,6 +495,7 @@ function bindGhostRows(sel,html){
   });
 }
 function bindDayNav(){
+  bindDare();
   const f=$("#bestFold");if(f)f.onclick=()=>{BEST_OPEN=!BEST_OPEN;f.setAttribute("aria-expanded",BEST_OPEN);$(".fbest").hidden=!BEST_OPEN;};
   const p=$("#dPrev"),n=$("#dNext");
   if(p)p.onclick=()=>{selDay=GA.ymd(GA.addDays(GA.parseYmd(selDay),-1));renderToday();};
@@ -617,7 +667,7 @@ function renderLog(){
   todos.forEach(e=>{(tByDate[e.date]=tByDate[e.date]||[]).push(e);byDate[e.date]=byDate[e.date]||[];});
   html+=Object.keys(byDate).sort().reverse().map(ds=>{
     const es=byDate[ds],ts=tByDate[ds]||[];
-    const h=es.reduce((a,e)=>a+(+e.hours||0),0),c=es.reduce((a,e)=>a+levelSum(e.courage),0),s=es.reduce((a,e)=>a+levelSum(e.output),0);
+    const real=es.filter(e=>!GA.isTask(e)),h=real.reduce((a,e)=>a+(+e.hours||0),0),c=real.reduce((a,e)=>a+levelSum(e.courage),0),s=real.reduce((a,e)=>a+levelSum(e.output),0);
     const sum=[fmtH(h)+"h"];if(c)sum.push(pts(Math.min(c,GA.C_CAP))+" courage"+(c>GA.C_CAP?" (cap)":""));if(s)sum.push(pts(s)+" output");
     if(ts.length)sum.push(plural(ts.length,"to-do"));
     return `<div class="logday"><div class="ld"><span>${fmtDs(ds)}${GA.isGameDay(ds)?"":" · holiday / off-season"}</span><span>${sum.join(" · ")}</span></div>${ts.map(todoHtml).join("")}${dayHtml(es,ts)}</div>`;
@@ -657,24 +707,26 @@ function rowHtml(e){
     <div class="ehint"></div>
   </div>`;
 }
-/* the time spent on the to-do being edited: change it, add some, or take some out (it can be put back) */
+/* the entries of the to-do being edited, each with its own courage and output: change it, add some, or take some out (it can be put back) */
 function subHtml(e){
-  const over=GA.isOver(e),gone=!!e.gone;
+  const over=GA.isOver(e),gone=!!e.gone,has=levelSum(e.courage)||levelSum(e.output),pt=(k,tag,ph)=>`<span class="etag ${tag}">${tag.toUpperCase()}</span><input type="text" data-s="${k}" class="pts" value="${levelsOf(e[k]).join(" ")}" placeholder="pts" aria-label="${k==="courage"?"Courage":"Output"} of this entry" autocapitalize="off" spellcheck="false" /><input type="text" data-s="${k}_what" value="${esc(e[k+"_what"]||"")}" placeholder="${ph}" aria-label="${ph}" />`;
   return `<div class="sub${gone?" gone":""}" data-sub="${esc(e.id||"")}">
     <input type="date" data-s="date" value="${esc(e.date)}" min="${GA.SEASON_S}" max="${GA.TODAY_S}" aria-label="Date" />
     <input type="number" data-s="hours" value="${gone?+e.plan||"":+e.hours||""}" min="0" max="${GA.MAXD}" step="0.25" inputmode="decimal" placeholder="hours" aria-label="Hours" />
     ${over?`<span>${esc(kidLabel(e))}</span>`:`<input type="text" data-s="note" value="${esc(e.note||"")}" placeholder="${e.id&&e.id.endsWith(GA.OWN)?"logged when done":"what"}" aria-label="What" />`}
-    <button type="button" class="srm" title="${gone?"Put it back":"Take it out"}" aria-label="${gone?"Put it back":"Take it out"}">${gone?"↺":"×"}</button></div>`;
+    <button type="button" class="srm" title="${gone?"Put it back":"Take it out"}" aria-label="${gone?"Put it back":"Take it out"}">${gone?"↺":"×"}</button>
+    ${has?"":`<button type="button" class="srate">＋ courage, output</button>`}<div class="srow"${has?"":" hidden"}>${pt("courage","c","what was scary?")}${pt("output","o","what went out?")}</div></div>`;
 }
 function bindSub(el){
   el.querySelector(".srm").onclick=()=>{
     if(!el.dataset.sub)el.remove();
     else{const g=el.classList.toggle("gone"),b=el.querySelector(".srm");b.textContent=g?"↺":"×";b.title=g?"Put it back":"Take it out";b.setAttribute("aria-label",b.title);}
     validate(false);};
+  const r=el.querySelector(".srate");if(r)r.onclick=()=>{r.remove();const l=el.querySelector(".srow");l.hidden=false;l.querySelector("input").focus();};
   el.addEventListener("input",()=>validate(false));
 }
 function showSubs(e){
-  $("#fRows").insertAdjacentHTML("beforeend",`<div class="subs"><div class="subh"><span id="subSum"></span><button type="button" id="subAdd">＋ time</button></div>${GA.kids(e.id,true).sort((a,b)=>a.date.localeCompare(b.date)||String(a.logged_at).localeCompare(String(b.logged_at))).map(subHtml).join("")}</div>`);
+  $("#fRows").insertAdjacentHTML("beforeend",`<div class="subs"><div class="subh"><span id="subSum"></span><button type="button" id="subAdd">＋ entry</button></div>${GA.kids(e.id,true).sort((a,b)=>a.date.localeCompare(b.date)||String(a.logged_at).localeCompare(String(b.logged_at))).map(subHtml).join("")}</div>`);
   document.querySelectorAll("#fRows .sub").forEach(bindSub);
   $("#subAdd").onclick=()=>{$("#fRows .subs").insertAdjacentHTML("beforeend",subHtml({id:"",date:GA.TODAY_S,hours:0}));const l=[...document.querySelectorAll("#fRows .sub")].pop();bindSub(l);l.querySelector('[data-s="hours"]').focus();validate(false);};
 }
@@ -683,14 +735,16 @@ function readSubs(category){
   const byId=new Map(GA.kids(subject.id,true).map(e=>[e.id,e])),subs=[],day={};let err="";
   document.querySelectorAll("#fRows .sub").forEach(el=>{
     const g=k=>{const i=el.querySelector(`[data-s="${k}"]`);return i?i.value.trim().replace(/\s+/g," "):null;},id=el.dataset.sub,old=byId.get(id),gone=el.classList.contains("gone");
-    const s={id,date:g("date"),hours:GA.r2(+g("hours")||0),note:g("note"),gone};
-    if(!id&&!s.hours&&!s.note)return;
+    const s={id,date:g("date"),hours:GA.r2(+g("hours")||0),note:g("note"),gone,courage:g("courage"),courage_what:g("courage_what"),output:g("output"),output_what:g("output_what")};
+    if(!id&&!s.hours&&!s.note&&!s.courage&&!s.courage_what&&!s.output&&!s.output_what)return;
     if(!id)s.add=true;
     if(old){s.moved=s.date!==old.date;if(!old.gone)day[old.date]=(day[old.date]||0)-(+old.hours||0);}
     subs.push(s);if(gone)return;
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(s.date)||s.date>GA.TODAY_S||s.date<GA.SEASON_S)err=err||"Pick a day for the time, up to today.";
-    else if(!(s.hours>0))err=err||"Put in the hours, or take that line out.";
-    else if(s.add&&!category)err=err||"Pick a category for the hours.";
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(s.date)||s.date>GA.TODAY_S||s.date<GA.SEASON_S)err=err||"Pick a day for the entry, up to today.";
+    else{const ck=GA.checkEntry({date:s.date,hours:0,category,courage:s.courage,courage_what:s.courage_what,output:s.output,output_what:s.output_what,timed:true},null,[]);
+      if(ck.errs.length)err=err||ck.errs[0];
+      else if(!(s.hours>0)&&!s.courage&&!s.output)err=err||"Put in hours, courage or output, or take that line out.";}
+    if(s.add&&s.hours&&!category)err=err||"Pick a category for the hours.";
     day[s.date]=(day[s.date]||0)+s.hours;
   });
   for(const d in day)if(!err&&day[d]>0&&GA.mySessions(d,null)+day[d]>GA.MAXD)err=`That makes ${fmtH(GA.mySessions(d,null)+day[d])}h in one day.`;
@@ -760,27 +814,31 @@ function updateDoneBar(){
   const n=TICKED.size;$("#doneBar").hidden=!n;
   if(n){$("#doneN").textContent=plural(n,"to-do")+" ticked";$("#doneSave").textContent=n>1?`Log ${n}`:"Log it";}
 }
-/* Save: log the ticked to-dos in one commit; if any still needs hours or a
-   rating, open them all in the form to fill in first */
-function saveTicked(){
-  const ts=GA.todos().filter(e=>TICKED.has(e.id)&&e.date<=GA.TODAY_S).sort((a,b)=>a.date.localeCompare(b.date))
-    .map(e=>{const on=TICKED.get(e.id);return on>e.date?Object.assign({},e,{date:on}):e;}),on=Object.fromEntries(ts.map(t=>[t.id,t.date]));
+/* a to-do with entries is a folder: ticking it moves it to Logged at once and adds nothing */
+const doneLine=t=>GA.kids(t.id).length?GA.describeTodo(t):GA.describeEntry(t);
+/* Save: log the ticked to-dos in one commit; if any without entries still needs hours or a
+   rating, open those in the form to fill in first (the others are closed along with them) */
+function saveTicked(which){
+  const set=which||TICKED,ts=GA.todos().filter(e=>set.has(e.id)&&e.date<=GA.TODAY_S).sort((a,b)=>a.date.localeCompare(b.date))
+    .map(e=>{const on=set.get(e.id);return on>e.date?Object.assign({},e,{date:on}):e;}),on=Object.fromEntries(ts.map(t=>[t.id,t.date]));
   if(!ts.length){toast("Those are planned for later days.",true);return;}
   const pend=[];let bad=false;
-  for(const t of ts){const v=Object.assign({},t,{todo:false});if(GA.checkEntry(v,null,pend).errs.length)bad=true;pend.push(v);}
-  if(bad){openFinish(ts);return;}
+  const plain=ts.filter(t=>!GA.kids(t.id).length);
+  for(const t of plain){const v=Object.assign({},t,{todo:false});if(GA.checkEntry(v,null,pend).errs.length)bad=true;pend.push(v);}
+  if(bad){openFinish(plain,ts.filter(t=>!plain.includes(t)));return;}
   const ids=ts.map(t=>t.id),stamp=GA.stampNow();
   try{
     commit(all=>{ids.forEach(id=>{const i=all.findIndex(e=>e.id===id);if(i<0||!all[i].todo)throw new Error("A to-do is no longer open.");
       GA.finishTask(all,id,{date:on[id]},stamp);});return all;},
-      ids.length===1?"GA: done "+GA.describeEntry(ts[0]):`GA: done ${ids.length} to-dos · `+ts.map(GA.describeEntry).join(" | "),ids,ids.length>1?`Logged ${ids.length}`:"Logged");
-    LAST_NEW=ids;TICKED.clear();updateDoneBar();rerender();
+      ids.length===1?"GA: done "+doneLine(ts[0]):`GA: done ${ids.length} to-dos · `+ts.map(doneLine).join(" | "),ids,plain.length?"Logged"+(ids.length>1?" "+ids.length:""):"Done");
+    LAST_NEW=ids;ids.forEach(id=>TICKED.delete(id));updateDoneBar();rerender();
   }catch(e){toast(String(e&&e.message||e),true);}
 }
 let finishing=null;               // ids of to-dos being finished in the form
-function openFinish(ts){
+let closing=[];                   // ticked to-dos with entries, closed in the same save
+function openFinish(ts,folders){
   openForm(null,"log");
-  finishing=ts.map(t=>t.id);
+  finishing=ts.map(t=>t.id);closing=folders||[];
   $("#fRows").innerHTML="";ts.forEach(t=>addRow(Object.assign({},t),false));
   $("#entryForm").classList.add("finishing");
   $("#formTitle").textContent=ts.length>1?`Done: log ${ts.length}`:"Done: log it";
@@ -809,7 +867,7 @@ function validate(strict){
       hintEl.textContent=bits.join(" · ");hintEl.className="ehint"+(ck.errs.length||!ck.mapped?" warn":"");
       out.push(Object.assign({},v,{courage:levelsOf(v.courage),output:levelsOf(v.output)}));return;
     }
-    const task=editing&&GA.isTask(editing),timed=task||(finishing&&GA.kids(v.rowId).length>0);     // its hours are the plan, not time
+    const timed=editing&&GA.isTask(editing);     // a finished to-do: this line is its plan, not time
     const cv=timed?Object.assign({},v,{hours:0,timed:true}):v,ck=GA.checkEntry(cv,editing&&!editing.todo?editing:null,pend),bits=[];let warn=false;
     if(timed&&!ck.errs.length&&!(+v.hours>=0&&+v.hours<=GA.MAXD))ck.errs.push("Planned hours look off.");
     if(/^\d{4}-\d{2}-\d{2}$/.test(v.date)&&v.date<=GA.TODAY_S&&v.date>=GA.SEASON_S){
@@ -818,19 +876,19 @@ function validate(strict){
       else if(wk&&wk.final){bits.push("that week's results are out; this changes them");warn=true;}
     }
     if(v.category){bits.push(ck.mapped?"→ "+ck.main:"not in config.js: counts under Others");if(!ck.mapped)warn=true;}
-    if(finishing&&timed)bits.push(`${fmtT(GA.spentOf(v.rowId))} already logged`);else if(+cv.hours)bits.push(`${fmtH(ck.dayH)}h that day`);
+    if(+cv.hours)bits.push(`${fmtH(ck.dayH)}h that day`);
     pend.push(cv);
-    if(ck.cNow)bits.push(`courage ${pts(ck.cNow)}, that day ${pts(ck.cDay)}${ck.cDay>GA.C_CAP?` → ${GA.C_CAP} count`:""}`);
-    if(ck.oNow)bits.push(`output ${pts(ck.oNow)}`);
-    if(ck.cDay>GA.C_CAP)warn=true;
+    if(ck.cNow&&!timed)bits.push(`courage ${pts(ck.cNow)}, that day ${pts(ck.cDay)}${ck.cDay>GA.C_CAP?` → ${GA.C_CAP} count`:""}`);
+    if(ck.oNow&&!timed)bits.push(`output ${pts(ck.oNow)}`);
+    if(ck.cDay>GA.C_CAP&&!timed)warn=true;
     if(ck.errs.length){errs.push((rowEls().length>1?`Entry ${i+1}: `:"")+ck.errs[0]);bits.unshift(ck.errs[0]);warn=true;}
     hintEl.textContent=bits.join(" · ");hintEl.className="ehint"+(warn?" warn":"");
     out.push(Object.assign({},v,{courage:levelsOf(v.courage),output:levelsOf(v.output)}));
   });
   if(subject&&out.length&&$("#subSum")){
     const {subs,err}=readSubs(out[0].category);out[0].subs=subs;if(err)errs.push(err);
-    const spent=GA.r2(subs.reduce((a,s)=>a+(s.gone?0:s.hours),0));
-    $("#subSum").textContent=spent||subs.length?`Time spent · ${fmtT(spent)}${+out[0].hours?" of "+fmtT(+out[0].hours):""}`:"No time spent yet";
+    const on=subs.filter(s=>!s.gone),add=f=>GA.r2(on.reduce((a,s)=>a+f(s),0)),spent=add(s=>s.hours),c=add(s=>levelSum(s.courage)),o=add(s=>levelSum(s.output));
+    $("#subSum").textContent=on.length?`Counts: ${spent?fmtT(spent):"0m"}${+out[0].hours?" of "+fmtT(+out[0].hours):""}${c?` · courage ${c}`:""}${o?` · output ${o}`:""}. The line above is the plan.`:subject.todo?"No entries yet: ticking it logs the plan":"No entries: nothing counted";
   }
   const n=out.length;
   const todo=formMode==="todo";
@@ -845,12 +903,13 @@ function submitForm(ev){
   const todo=formMode==="todo",stamp=GA.stampNow();
   try{
     if(finishing){
-      const ids=list.map(v=>v.rowId);
+      const ids=list.map(v=>v.rowId),shut=closing;      // the save runs again after the form has closed
       const rows=list.map(v=>{const o=Object.assign({},v);delete o.rowId;return o;});
       commit(all=>{rows.forEach((v,k)=>{const i=all.findIndex(e=>e.id===ids[k]);if(i<0||!all[i].todo)throw new Error("A to-do is no longer open.");
-        GA.finishTask(all,ids[k],v,stamp);});return all;},
+        GA.finishTask(all,ids[k],v,stamp);});
+        shut.forEach(t=>{const x=all.find(e=>e.id===t.id);if(x&&x.todo)GA.finishTask(all,t.id,{date:t.date},stamp);});return all;},
         rows.length===1?"GA: done "+GA.describeEntry(rows[0]):`GA: done ${rows.length} to-dos · `+rows.map(GA.describeEntry).join(" | "),ids,rows.length>1?`Logged ${rows.length}`:"Logged");
-      ids.forEach(id=>TICKED.delete(id));LAST_NEW=ids;
+      ids.concat(shut.map(t=>t.id)).forEach(id=>TICKED.delete(id));LAST_NEW=ids;
     }else if(editing){
       const id=editing.id,v=list[0],wasTodo=!!editing.todo,isSub=!!subject,subs=v.subs;delete v.subs;   // the save runs again after the form has closed: keep nothing from it
       if(subject)(subs||[]).forEach((s,i)=>{if(s.add)s.id=GA.newEntryId()+i.toString(36);});
@@ -899,10 +958,62 @@ function toast(msg,bad){
 }
 
 /* ===========================================================================
+   SIRI — open notes in the Reminders list "Logs" (Mac app only). You fill in the
+   numbers; Save makes the filled ones entries and ticks those notes off.
+   =========================================================================== */
+let NOTES=null,NOTE_ERR="",NDRAFT={},noteBusy=false;           // NDRAFT: what you typed, kept when the list refreshes
+const noteSaved=()=>{try{return JSON.parse(localStorage.getItem("ga-siri")||"[]");}catch(_){return [];}};   // never shown again, even if ticking off failed
+const noteFilled=n=>{const d=NDRAFT[n.id];return !!(d&&(d.hours.trim()||d.courage.trim()||d.output.trim()));};
+const noteDay=ms=>GA.gameDate(new Date(ms));
+function renderSiri(){if(NOTES===null&&!NOTE_ERR)$("#siriBody").innerHTML=`<div class="empty">Reading your Logs list…</div>`;loadNotes();}
+async function loadNotes(){
+  if(noteBusy)return;
+  let list=[],err="";
+  try{const gone=new Set(noteSaved());list=(await Host.notes()).filter(n=>!gone.has(n.id));}
+  catch(e){err=String(e&&e.message||e);if(/unknown op/.test(err))err="Quit Ghost Academy and open it again to turn this on.";}
+  if(noteBusy)return;
+  const key=l=>l.map(n=>n.id+n.text).join("|"),same=NOTES&&key(NOTES)===key(list)&&err===NOTE_ERR;
+  NOTES=list;NOTE_ERR=err;if(!same)drawNotes();              // leave it alone while you type
+}
+function countNotes(){const b=$("#nSave");if(!b)return;const k=NOTES.filter(noteFilled).length;b.disabled=noteBusy||!k;b.textContent=noteBusy?"Saving…":k?`Save ${k}`:"Save";}
+function drawNotes(msg){
+  const box=$("#siriBody");
+  if(NOTE_ERR||!NOTES.length){box.innerHTML=`<div class="empty">${NOTE_ERR?esc(NOTE_ERR):"Nothing waiting. Say “Hey Siri, add … to my Logs list”."}</div>`;return;}
+  const cats=Object.values(LOCAL_DB.categories||{}).flat();
+  box.innerHTML=`<div class="section-title tsec"><span>From Siri · ${NOTES.length}</span><span class="tbtns"><button type="button" class="tadd tlog" id="nSave">Save</button></span></div><p class="nerr" id="nErr" role="status">${esc(msg||"")}</p>`+NOTES.map(n=>{
+    const t=n.text.trim().replace(/^add\s+/i,""),d=NDRAFT[n.id]=NDRAFT[n.id]||{note:t.charAt(0).toUpperCase()+t.slice(1),date:noteDay(n.at),category:"Others",hours:"",courage:"",output:""};
+    const num=(k,c)=>`<label class="${c}">${k}<input class="n" inputmode="decimal" data-n="${k}" value="${esc(d[k])}"></label>`;
+    return `<div class="nrow" data-id="${esc(n.id)}"><div class="na"><input data-n="note" aria-label="What you did" value="${esc(d.note)}"><button type="button" data-skip title="Tick it off in Reminders without logging it">Don't log</button></div>
+      <div class="nb"><span>${esc(new Date(n.at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}))}</span><input type="date" data-n="date" aria-label="Day" value="${esc(d.date)}"><select data-n="category" aria-label="Category">${cats.map(c=>`<option${c===d.category?" selected":""}>${esc(c)}</option>`).join("")}</select>${num("hours","")}${num("courage","c")}${num("output","o")}</div></div>`;}).join("");
+  box.querySelectorAll("[data-n]").forEach(i=>{i.oninput=()=>{NDRAFT[i.closest(".nrow").dataset.id][i.dataset.n]=i.value;countNotes();};if(i.tagName==="INPUT")i.onkeydown=e=>{if(e.key==="Enter")saveNotes();};});
+  box.querySelectorAll("[data-skip]").forEach(b=>b.onclick=async()=>{if(noteBusy)return;const id=b.closest(".nrow").dataset.id;
+    try{await Host.tick([id]);NOTES=NOTES.filter(n=>n.id!==id);delete NDRAFT[id];drawNotes();}catch(e){toast("Couldn't tick it off: "+String(e&&e.message||e),true);}});
+  $("#nSave").onclick=saveNotes;countNotes();
+}
+async function saveNotes(){
+  const take=NOTES.filter(noteFilled);if(noteBusy||!take.length)return;
+  const rows=[],pad=x=>String(x).padStart(2,"0");
+  for(const n of take){
+    const d=NDRAFT[n.id],w=d.note.trim(),f=k=>d[k].trim().replace(/(\d),(\d)/g,"$1.$2"),at=new Date(n.at),v={date:d.date,hours:+(f("hours")||0),category:d.category,courage:f("courage"),courage_what:f("courage")?w:"",output:f("output"),output_what:f("output")?w:"",note:w};
+    const ck=GA.checkEntry(v,null,rows);if(!w)ck.errs.unshift("Say what you did.");
+    if(ck.errs.length){$("#nErr").textContent=(w?`“${w}”: `:"")+ck.errs[0];return;}
+    rows.push(Object.assign({id:GA.newEntryId()+"s"+rows.length.toString(36)},v,{courage:levelsOf(v.courage),output:levelsOf(v.output),logged_at:`${GA.ymd(at)}T${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`}));
+  }
+  noteBusy=true;countNotes();$("#nErr").textContent="";let failed="";
+  try{failed=await commit(all=>all.concat(rows.map(r=>Object.assign({},r))),rows.length===1?"GA: log "+GA.describeEntry(rows[0]):`GA: log ${rows.length} entries · `+rows.map(GA.describeEntry).join(" | "),rows.map(r=>r.id),rows.length>1?`Logged ${rows.length} entries`:"Logged");}
+  catch(e){failed=String(e&&e.message||e);}
+  noteBusy=false;
+  if(failed){countNotes();$("#nErr").textContent="Not saved: "+failed;return;}
+  const ids=take.map(n=>n.id);try{localStorage.setItem("ga-siri",JSON.stringify(noteSaved().concat(ids).slice(-500)));}catch(_){}
+  NOTES=NOTES.filter(n=>!ids.includes(n.id));ids.forEach(id=>delete NDRAFT[id]);drawNotes();
+  try{await Host.tick(ids);}catch(e){toast("Logged, but not ticked off in Reminders: "+String(e&&e.message||e),true);}
+}
+
+/* ===========================================================================
    WIRING
    =========================================================================== */
-const TABS=["today","week","results","record","goals","log"];
-const RENDER={today:renderToday,week:renderWeek,results:renderResults,record:renderRecord,goals:renderGoals,log:renderLog};
+const TABS=["today","week","results","record","goals","log","siri"];
+const RENDER={today:renderToday,week:renderWeek,results:renderResults,record:renderRecord,goals:renderGoals,log:renderLog,siri:renderSiri};
 let currentTab="today";
 function showTab(which){
   currentTab=which;
@@ -921,6 +1032,7 @@ function rerender(){
 async function init(){
   TABS.forEach(t=>$("#tab-"+t).addEventListener("click",()=>showTab(t)));
   $("#logBtn").onclick=()=>openForm(null);
+  $("#tab-siri").hidden=!Host.notes;          // only the Mac app can read Reminders
   $("#setupForm").addEventListener("submit",connect);
   if(Host.kind==="github"&&!Host.ready()){showSetup();return;}
   await boot();
@@ -964,7 +1076,7 @@ async function boot(){
   $("#fDelete").onclick=()=>{const id=subject&&subject.id;if(id&&deleteEntry(id))closeForm();};
   $("#fAdd").onclick=()=>addRow(null,true);
   $("#fMode").querySelectorAll("button").forEach(b=>b.onclick=()=>setFormMode(b.dataset.m));
-  $("#doneSave").onclick=saveTicked;
+  $("#doneSave").onclick=()=>saveTicked();
   $("#doneClear").onclick=()=>{TICKED.clear();updateDoneBar();rerender();};
   $("#scrim").addEventListener("mousedown",e=>{if(e.target===$("#scrim"))closeForm();});
   $("#entryForm").addEventListener("submit",submitForm);
@@ -977,7 +1089,7 @@ async function boot(){
     try{await loadEntries(true);}
     catch(e){toast("Couldn't read entries.csv: "+(e&&e.message||e),true);}
   }
-  showTab("today");loadGhosts();
+  showTab("today");loadGhosts();loadDares();
   // refresh: every 10 min (ghosts keep posting), and when the window comes back
   if(!CFG.asOfDate)setInterval(()=>{if($("#scrim").hidden)rerender();},600000);
   document.addEventListener("visibilitychange",async()=>{
@@ -988,5 +1100,5 @@ async function boot(){
 }
 /* the Mac app calls this after a background sync changed entries.csv */
 async function refreshFromHost(){if(!booted||!$("#scrim").hidden||PEND.length)return;try{await loadEntries(false);}catch(e){}rerender();}
-window.GAUI={get GA(){return GA},get loaded(){return LOADED},commit,mine:id=>SESSION.has(id),Host,GH,openForm,showTab,refresh:refreshFromHost};
+window.GAUI={get GA(){return GA},get loaded(){return LOADED},commit,mine:id=>SESSION.has(id),Host,GH,openForm,showTab,refresh:refreshFromHost,siri:()=>{if(booted&&currentTab==="siri")loadNotes();}};
 init();

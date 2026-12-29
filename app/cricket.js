@@ -132,7 +132,7 @@ function matchView(){
 }
 
 /* ---- entering an over: batter, work and time are filled in from last time; type the runs, Enter or Save ---- */
-const F={cat:null,mins:null,topic:"",who:null,fresh:"",courage:"",courage_what:"",output:"",output_what:"",replay:false,more:false,typed:"",todo:null,rated:""};
+const F={cat:null,mins:null,topic:"",who:null,fresh:"",courage:"",courage_what:"",output:"",output_what:"",replay:false,more:false,typed:"",todo:null};
 /* the over's clock: counts down from the minutes picked, then up as "+1:05". Only a clock: saving never needs it, and
    the over is logged with the minutes picked. Kept with the row's other choices, so a reload doesn't lose a running over. */
 let CLK=null;                                      // {mins, used: ms before the last pause, from: when it last started, 0 = paused, rung}
@@ -243,18 +243,12 @@ function choose(k){
   if(F.fresh){const i=q('[data-f="fresh"]');if(i)i.focus();}
 }
 function play(id){
-  Object.assign(F,{todo:id,cat:null,mins:null,topic:"",who:null,fresh:"",courage:"",courage_what:"",output:"",output_what:"",rated:"",replay:false,more:false,typed:""});
+  Object.assign(F,{todo:id,cat:null,mins:null,topic:"",who:null,fresh:"",courage:"",courage_what:"",output:"",output_what:"",replay:false,more:false,typed:""});
   DONE=null;PICK=true;PAST.length=0;Object.assign(S,{scr:"match",match:null,mp:0});game("cricket");scrollTo(0,0);
 }
-const unlink=()=>{if(F.todo)Object.assign(F,{courage:"",courage_what:"",output:"",output_what:"",rated:""});F.todo=null;F.cat=null;F.mins=null;PICK=false;};
-/* on an over for a to-do, courage and output are the to-do's own: shown from it, changed on it, counted once, when it's done */
-const RATED=["courage","courage_what","output","output_what"];
-const ofTask=(t,k)=>Array.isArray(t[k])?t[k].join(" "):t[k]||"";
-/* F.rated: which of the two were typed here ("courage output"); the other is left exactly as the to-do has it */
-const axis=k=>k.split("_")[0],typedHere=k=>F.rated.includes(axis(k));
-const same=(t,m)=>Object.keys(m).every(k=>ofTask(t,k)===ofTask(m,k));
-const val1=k=>{const t=RATED.includes(k)&&!typedHere(k)&&task();return t?ofTask(t,k):F[k];};
-const field=(k,ph,extra)=>`<input data-f="${k}" value="${e(val1(k))}" placeholder="${ph}" aria-label="${ph}" autocomplete="off" ${extra||""}>`;
+const unlink=()=>{F.todo=null;F.cat=null;F.mins=null;PICK=false;};
+/* courage and output typed here are this over's own and count today; what the to-do says is only its plan */
+const field=(k,ph,extra)=>`<input data-f="${k}" value="${e(F[k])}" placeholder="${ph}" aria-label="${ph}" autocomplete="off" ${extra||""}>`;
 const pick=(k,label,opts,on)=>`<label class="ck-pick"><select data-pick="${k}" aria-label="${label}">${opts.map(([v,t])=>`<option value="${e(v)}"${String(v)===String(on)?" selected":""}>${e(t)}</option>`).join("")}</select></label>`;
 const okRuns=()=>/^-?\d{1,2}$/.test(F.typed);
 function after(){
@@ -271,7 +265,7 @@ function entry(m){
       ${field("typed","Runs",'inputmode="numeric" maxlength="3" enterkeyhint="done"')}</div>
     ${F.more?`<div class="ck-more">${field("topic","What you did")}
       ${field("courage","Courage",'inputmode="decimal" title="0.25 to 5"')+field("courage_what","The scary thing")
-      +field("output","Output",'inputmode="decimal" title="0.25 to 5"')+field("output_what","What went out")}${t?`<small>Courage and output belong to the to-do. They count once, when you mark it done.</small>`:""}</div>`:""}
+      +field("output","Output",'inputmode="decimal" title="0.25 to 5"')+field("output_what","What went out")}</div>`:""}
     ${t?`<p class="ck-for"><span>For <b>${e(taskName(t))}</b></span>${soFar(t)?`<span>${soFar(t)}</span>`:""}<button data-unlink title="Play this over without the to-do">Unlink</button></p>`:""}
     <div class="ck-acts">${pick("mins","Minutes",TIMES.map(t=>[t,t+" min"]),d.mins)}${timer()}${fresh&&d.list.length?`<button data-list>Batters</button>`:""}<button data-set="more">${F.more?"Less":"Add detail"}</button>${LV.canReplay(D,m)?`<button data-set="replay" aria-pressed="${F.replay}" title="Bat over ${m.over-1} again and keep the better score">Replay over ${m.over-1}</button>`:""}<button data-save${okRuns()?' class="on"':""}>Save</button></div></div>`;
 }
@@ -282,20 +276,14 @@ function playOver(runs){
   if(!player)return bad("Type the new batter's name.");
   if(!LV.mayBat(D,m,player))return bad(`${player} plays for another side in this tournament.`);
   const t=task(),o={player,runs,topic:F.topic.trim()||(t?taskName(t):D.cats[d.cat]),cat:d.cat,mins:d.mins,match:m.id,toss:m.appToss||null,replay:F.replay&&LV.canReplay(D,m)};
-  const lv=t=>U().GA.levelsOf(t),v={date:G.TODAY_S,hours:LV.hours(d.mins),category:t&&t.category||D.gaCats[d.cat]||"Others",...(t?{courage:"",courage_what:"",output:"",output_what:""}:{courage:F.courage,courage_what:F.courage_what.trim(),output:F.output,output_what:F.output_what.trim()}),note:LV.noteOf(o)};
+  const lv=t=>U().GA.levelsOf(t),v={date:G.TODAY_S,hours:LV.hours(d.mins),category:t&&t.category||D.gaCats[d.cat]||"Others",courage:F.courage.trim(),courage_what:F.courage_what.trim(),output:F.output.trim(),output_what:F.output_what.trim(),note:LV.noteOf(o)};
   const ck=G.checkEntry(v,null,[]);if(ck.errs.length)return bad(ck.errs[0]);
-  let marks=null;const old={};
-  if(t&&F.rated){
-    marks=Object.fromEntries(RATED.filter(typedHere).map(k=>[k,k.endsWith("_what")?F[k].trim():F[k]]));
-    const c=t.todo?G.checkTodo({...t,...marks}):G.checkEntry({...t,...marks,timed:true},t);if(c.errs.length)return bad(c.errs[0]);
-    for(const k in marks){if(!k.endsWith("_what"))marks[k]=lv(marks[k]);old[k]=t[k];}
-  }
   const id="gc"+G.newEntryId().slice(1),row={...v,id,courage:lv(v.courage),output:lv(v.output),logged_at:G.stampNow(),todo:false,parent:t?t.id:"",plan:"",gone:false};
   const was=m.id,mine=D.overs.filter(o=>o.player===player&&!o.dropped).map(o=>o.runs),b={innings:m.innings,best:mine.length>1?Math.max(...mine):null,elo:Object.fromEntries(D.teams.map(t=>[t.id,t.elo]))};
-  DONE={id,line:`${player} ${runs}`,state:"Saving",todo:t?t.id:null,old,marks};
-  Object.assign(F,{topic:"",who:null,fresh:"",courage:"",courage_what:"",output:"",output_what:"",rated:"",replay:false,more:false,typed:"",todo:null,cat:t?null:d.cat,mins:t?null:d.mins});
+  DONE={id,line:`${player} ${runs}`,state:"Saving",todo:t?t.id:null};
+  Object.assign(F,{topic:"",who:null,fresh:"",courage:"",courage_what:"",output:"",output_what:"",replay:false,more:false,typed:"",todo:null,cat:t?null:d.cat,mins:t?null:d.mins});
   CLK=null;keep();hush();arm();
-  let job;try{job=U().commit(all=>(marks?all.map(x=>x.id===t.id?{...x,...marks}:x):all).concat([{...row}]),`GA: cricket ${v.date} · ${player} ${runs} · ${o.topic}`,id,"Over played");}catch(x){return bad(String(x&&x.message||x));}
+  let job;try{job=U().commit(all=>all.concat([{...row}]),`GA: cricket ${v.date} · ${player} ${runs} · ${o.topic}`,id,"Over played");}catch(x){return bad(String(x&&x.message||x));}
   const now=fx(was);callEnd(b,now,player,runs);
   if(now.status==="complete")DONE.line=`${player} ${runs}. ${full(now.winner)} won ${how(now)}${D.info[now.tour].champion&&now.tour!=="EXH"?`. ${D.info[now.tour].champion==="shared"?"Series shared":full(D.info[now.tour].champion)+" are the champions"}`:""}`;
   finish(job,t?`${tm(v.hours)} added to ${taskName(t)}, now ${soFar(t)}`:`${tm(v.hours)} added to Ghost Academy`);
@@ -306,14 +294,10 @@ function finish(job,ok){
   job.then(err=>{if(DONE!==mine)return;if(err)DONE={err:"Not saved: "+err};else DONE.state=ok;render();});
 }
 function undo(){
-  const id=DONE&&DONE.id,{todo,old,marks}=DONE||{};if(!id)return;
+  const id=DONE&&DONE.id;if(!id)return;
   if(window.CALL){CALL.hush();CALL.clear();}
   DONE={line:DONE.line.split(".")[0]+" taken back",state:""};
-  finish(U().commit(all=>all.filter(x=>x.id!==id).map(x=>{
-    if(!marks||x.id!==todo)return x;
-    const back={...x};      // courage and output go back one at a time, and only where nothing newer was put on the to-do since
-    for(const a of ["courage","output"]){const m=Object.fromEntries(Object.entries(marks).filter(([k])=>axis(k)===a)),o=Object.fromEntries(Object.entries(old).filter(([k])=>axis(k)===a));if(same(x,m))Object.assign(back,o);}
-    return back;}),"GA: cricket over undone",[],"Undone"),"");
+  finish(U().commit(all=>all.filter(x=>x.id!==id),"GA: cricket over undone",[],"Undone"),"");
 }
 const ORDER=["R16","QF","SF","Final"],stg=m=>STAGE[m.stage]||m.stage;
 const refName=(r,short)=>{const [k,a,b]=String(r).split(":");if(k!=="T")return (k==="L"?"Loser ":"Winner ")+String(a).split("-").pop();
@@ -474,7 +458,7 @@ function step(k,by){
 const q0=h=>/data-bat=/.test(h);
 const leave=()=>{unlink();document.body.classList.remove("picking");game("ghosts");};
 function render(){
-  const root=q("#cricketApp"),act=document.activeElement,held=act&&act.dataset&&act.dataset.f&&root.contains(act)?[act.dataset.f,act.selectionStart]:null,v=D?VIEW[S.scr]():{t:"",h:`<p class="ck-text">${err?e(err):"Loading"}</p>`};
+  const root=q("#cricketApp"),act=document.activeElement,held=act&&act.dataset&&act.dataset.f&&root.contains(act)?[act.dataset.f,act.selectionStart]:null,v=D?VIEW[S.scr]():{t:"",h:`<p class="ck-text">${err?e(err):RAW?"Loading your overs":"Loading"}</p>`};
   const picking=PICK&&v.live&&!!q0(v.h);root.className="ck-"+S.scr+(v.live?" ck-live":"")+(picking?" ck-picking":"");document.body.classList.toggle("picking",picking);
   root.innerHTML=`<div class="ck-top"><h1>${v.t||"Main menu"}</h1>${v.tick?`<p id="ckTick">${e(v.tick)}</p>`:v.live&&window.CALL&&CALL.text().length?`<p class="ck-call" aria-live="polite"><button data-call title="Hear it again">${CALL.text().map(l=>`<span class="${l.who}">${e(l.text)}</span>`).join(" ")}</button></p>`:""}</div>
     <div class="ck-mid" data-ghost="${e(v.t||"EA Sports 07")}"><div class="ck-in">${v.h}</div></div>
@@ -500,7 +484,7 @@ function render(){
     if(k==="cat")F.mins=null;
     if(k==="mins"&&CLK){CLK.mins=+v;CLK.rung=left()<=0;arm();}
     render();const to=q(v==="+"?'[data-f="fresh"]':'[data-f="typed"]');if(to&&(v==="+"||MOUSE))to.focus();});
-  root.querySelectorAll("[data-f]").forEach(i=>{i.oninput=()=>{if(RATED.includes(i.dataset.f)&&!typedHere(i.dataset.f)){const t=task(),a=axis(i.dataset.f);if(t)[a,a+"_what"].forEach(k=>F[k]=ofTask(t,k));F.rated+=" "+a;}F[i.dataset.f]=i.value;if(i.dataset.f==="fresh"&&!i.value)F.fresh=" ";
+  root.querySelectorAll("[data-f]").forEach(i=>{i.oninput=()=>{F[i.dataset.f]=i.value;if(i.dataset.f==="fresh"&&!i.value)F.fresh=" ";
     if(i.dataset.f==="typed"){const c=i.value.replace(/[^\d-]/g,"").replace(/(.)-/g,"$1");if(c!==i.value)i.value=c;F.typed=c;q("[data-save]").classList.toggle("on",okRuns());}if(CLK)keep();};if(i.dataset.f==="fresh")i.value=i.value.trimStart();});
   if(held){const i=q(`[data-f="${held[0]}"]`);if(i){i.focus();try{i.setSelectionRange(held[1],held[1]);}catch(x){}}}
   const first=q("[data-bat]");if(first&&MOUSE&&isOn()&&!root.contains(document.activeElement))first.focus({preventScroll:true});
@@ -562,7 +546,8 @@ let raw="",RAW=null;
 /* the file's data plus the overs entered in the app, from the entries as they are now */
 function sync(){
   if(!RAW)return;
-  const G=U().loaded&&U().GA,d=LV.merge(RAW,G?G.allRows():RAW.overs.filter(o=>o.ga).map(o=>({id:o.ga}))),t=G&&task(),s=JSON.stringify(d)+(why()?0:1)+(t?JSON.stringify(RATED.map(k=>ofTask(t,k))):"");      // the open over also shows its to-do's ratings
+  if(!D&&U().Host&&U().Host.kind!=="browser"&&!U().loaded){render();return;}      // the newest overs are only in the entries: wait for them, never show a score without them
+  const G=U().loaded&&U().GA,d=LV.merge(RAW,G?G.allRows():RAW.overs.filter(o=>o.ga).map(o=>({id:o.ga}))),s=JSON.stringify(d)+(why()?0:1);
   if(s===shown&&D)return;
   shown=s;D=d;if(isOn()){render();greet();}
 }

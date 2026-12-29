@@ -80,22 +80,26 @@ function entriesFromCsv(text){
   return list.filter((e,i)=>!e.id||at2.get(e.id)===i);
 }
 
-/* ---- to-dos and the time spent on them (all of these change `list` in place) ---- */
+/* ---- to-dos and their entries (all of these change `list` in place) ----
+   What a to-do row says (hours, courage, output) is only ever the plan. What counts is its entries: overs, or lines added
+   by hand, each on its own day with its own ratings. Ticking a to-do that has entries just closes it; ticking one that has
+   none logs the plan as one entry (id + OWN) on the day it is ticked. */
 const isTask=e=>!!e&&!e.todo&&!e.gone&&!e.parent&&e.plan!=null&&e.plan!=="";      // a finished to-do
 const isOver=e=>/^gc/.test(e.id||"");                                             // an over entered in the Cricket tab
 const plannedOf=e=>e.todo?+e.hours||0:+e.plan||0;
 const kidsOf=(list,id,all)=>list.filter(e=>e.parent===id&&(all||!e.gone));
 const spentOn=(list,id)=>r2(kidsOf(list,id).reduce((a,e)=>a+(+e.hours||0),0));
-const OWN="-d";                                   // id suffix: the planned hours, logged when a to-do with no entries is finished
-function bury(e){return Object.assign({},e,{hours:0,plan:String(r2(+e.hours||0)),courage:[],courage_what:"",output:[],output_what:"",todo:false,gone:true});}
+const tallyOf=(list,id)=>kidsOf(list,id).reduce((a,e)=>({h:r2(a.h+(+e.hours||0)),c:r2(a.c+levelSum(e.courage)),o:r2(a.o+levelSum(e.output))}),{h:0,c:0,o:0});
+const OWN="-d";                                   // id suffix: the plan, logged when a to-do with no entries is finished
+function bury(e){return Object.assign({},e,{hours:0,plan:String(r2(+e.hours||0)),todo:false,gone:true});}
 function unbury(e){return Object.assign({},e,{hours:+e.plan||0,plan:"",gone:false});}
-/* v = last changes (hours = planned). With time already on it, only courage and output are added; without, the planned hours are. */
+/* v = last changes to the plan */
 function finishTask(list,id,v,stamp){
   const i=list.findIndex(e=>e.id===id);if(i<0||!list[i].todo)throw new Error("A to-do is no longer open.");
   const t=Object.assign({},list[i],v||{}),plan=r2(+t.hours||0),timed=kidsOf(list,id).length>0;
   list[i]=Object.assign(t,{todo:false,hours:0,plan:String(plan),logged_at:stamp});
-  if(!timed&&plan>0){
-    const row={id:id+OWN,date:t.date,hours:plan,category:t.category,courage:[],courage_what:"",output:[],output_what:"",note:"",logged_at:stamp,todo:false,parent:id,plan:"",gone:false};
+  if(!timed&&(plan>0||levelSum(t.courage)||levelSum(t.output))){
+    const row={id:id+OWN,date:t.date,hours:plan,category:t.category,courage:levelsOf(t.courage),courage_what:t.courage_what||"",output:levelsOf(t.output),output_what:t.output_what||"",note:"",logged_at:stamp,todo:false,parent:id,plan:"",gone:false};
     const k=list.findIndex(e=>e.id===row.id);if(k<0)list.push(row);else list[k]=row;
   }
   return list;
@@ -107,7 +111,7 @@ function reopenTask(list,id){
   const k=task?list.findIndex(e=>e.id===id+OWN):-1;if(k>=0)list.splice(k,1);
   return list;
 }
-/* v = new fields (hours = planned); subs = [{id,date,hours,note,gone}], new ones with add:true. Entries not named in subs are left alone. */
+/* v = new fields (the plan); subs = [{id,date,hours,note,gone, and courage, output with their whats}], new ones with add:true. Entries not named in subs are left alone. */
 function editTask(list,id,v,subs,stamp){
   const i=list.findIndex(e=>e.id===id);if(i<0||!(list[i].todo||isTask(list[i])))throw new Error("That to-do is no longer in the file.");
   const was=list[i],now=Object.assign({},was,v);
@@ -118,10 +122,11 @@ function editTask(list,id,v,subs,stamp){
     if(e.id===id+OWN&&e.date===was.date)c.date=now.date;
     list[k]=Object.assign({},e,c);});
   for(const s of subs||[]){
-    if(s.add){if(!s.gone&&!list.some(e=>e.id===s.id))list.push({id:s.id,date:s.date,hours:s.hours,category:now.category,courage:[],courage_what:"",output:[],output_what:"",note:s.note||"",logged_at:stamp,todo:false,parent:id,plan:"",gone:false});continue;}
+    const r={};for(const k of ["courage","output"]){if(s[k]!=null)r[k]=levelsOf(s[k]);if(s[k+"_what"]!=null)r[k+"_what"]=s[k+"_what"];}
+    if(s.add){if(!s.gone&&!list.some(e=>e.id===s.id))list.push({id:s.id,date:s.date,hours:s.hours,category:now.category,courage:[],courage_what:"",output:[],output_what:"",note:s.note||"",logged_at:stamp,todo:false,parent:id,plan:"",gone:false,...r});continue;}
     const k=list.findIndex(e=>e.id===s.id);if(k<0)continue;
     if(s.gone){if(!list[k].gone)list[k]=bury(list[k]);continue;}
-    list[k]=Object.assign({},list[k].gone?unbury(list[k]):list[k],{hours:s.hours},s.moved?{date:s.date}:{},isOver(list[k])||s.note==null?{}:{note:s.note});
+    list[k]=Object.assign({},list[k].gone?unbury(list[k]):list[k],{hours:s.hours},r,s.moved?{date:s.date}:{},isOver(list[k])||s.note==null?{}:{note:s.note});
   }
   return list;
 }
@@ -242,6 +247,7 @@ function setEntries(list){
     if(!e||!e.date)continue;
     const n=+e.hours||0;
     MY_BY_DATE[e.date]=(MY_BY_DATE[e.date]||0)+n;
+    if(isTask(e))continue;                        // a finished to-do is only a plan; its entries count
     MY_COUR[e.date]=(MY_COUR[e.date]||0)+levelSum(e.courage);
     MY_SHIP[e.date]=(MY_SHIP[e.date]||0)+levelSum(e.output);
     const catRaw=(e.category==null?"":String(e.category)).trim();
@@ -347,7 +353,8 @@ function ghostParams(id,ds){
   const ss=clamp01(P.slumpShare);
   const eDepth=ss*(SLUMP_D[0]+SLUMP_D[1])/2+(1-ss)*(LAPSE_D[0]+LAPSE_D[1])/2;
   const boost=Math.max(1.25,+P.heaterBoost||1.25);
-  const eHeat=1+(1-pEp)*(+P.heaterRate||0)*((1.25+boost)/2-1);
+  const hot=L.heat==null?1:+L.heat;      // how big this level's hot days are (1 = the persona's own size)
+  const eHeat=1+(1-pEp)*(+P.heaterRate||0)*((1.25+boost)/2-1)*hot;
   const epCorr=1/(1-pEp*(1-eDepth));
   const epCorrCO=1/(1-pEp*(1-eDepth)*CO_SWING);
   const corr=epCorr/eHeat;
@@ -355,7 +362,7 @@ function ghostParams(id,ds){
   // (+a on one, -a on the other), so its overall level and rank stay put
   const tilt=(rngFor("str|"+id)()*2-1)*STR_TILT;
   const ro=rngFor("cnt|"+id);
-  return GP_CACHE[ck]={P,mean,L,p,q,pEp,boost,corr,epCorr,shape:SHAPES[P.shape]||SHAPES.steady,tilt,cOff:ro(),sOff:ro(),epCorrCO,
+  return GP_CACHE[ck]={P,mean,L,p,q,pEp,boost,hot,corr,epCorr,shape:SHAPES[P.shape]||SHAPES.steady,tilt,cOff:ro(),sOff:ro(),epCorrCO,
     cLV:levelsAt(C_LV_T,C_LV,id+1),sLV:levelsAt(S_LV_T,S_LV,id+1),
     cWeek:Math.max(0,curveAt(old?C_CURVE_OLD:C_CURVE,id+1)*(1+tilt)),sWeek:Math.max(0,curveAt(old?S_CURVE_OLD:S_CURVE,id+1)*(1-tilt))};
 }
@@ -408,7 +415,7 @@ function ghostDayDetail(id,ds){
   if(isOld(mate)||HOL.has(mate)||HOL.has(ds))return d;
   const m=baseDay(id,mate);if(d.ep||m.ep)return d;      // no big things on a lapse day
   const up=k%2===0,ship=up?d:m,brave=up?m:d;      // ship: gains output, gives courage
-  const x=Math.max(0,Math.floor(Math.min(ship.courage/PAIR,brave.shipping,(C_CAP-brave.courage)/PAIR,5.25-ship.shipping)*sz[k>>1]*BIG*4)/4);
+  const x=Math.max(0,Math.floor(Math.min(ship.courage/PAIR,brave.shipping,(Math.min(C_CAP,Math.max(courageDay(),brave.courage))-brave.courage)/PAIR,5.25-ship.shipping)*sz[k>>1]*BIG*4)/4);
   if(x>0){d.shipping+=up?x:-x;d.courage+=(up?-x:x)*PAIR;}
   return d;
 }
@@ -421,7 +428,7 @@ function baseDay(id,ds){
   const ep=episodeAt(id,di,G);
   const r=rngFor("d2|"+id+"|"+ds);
   const hu=r(),hb=r(),u1=r(),u2=r(),ur=r();
-  const heat=(!ep&&hu<(+P.heaterRate||0))?1.25+hb*(G.boost-1.25):1;
+  const heat=(!ep&&hu<(+P.heaterRate||0))?1+(0.25+hb*(G.boost-1.25))*G.hot:1;
   const sd=(+P.jitter||0)*(G.L.noise==null?1:+G.L.noise);
   const z=Math.sqrt(-2*Math.log(1-u1))*Math.cos(2*Math.PI*u2);
   const jit=Math.exp(sd*z-sd*sd/2);
@@ -430,7 +437,7 @@ function baseDay(id,ds){
   if(!(x>0))x=0;if(x>MAXD)x=MAXD;
   const value=Math.min(MAXD,Math.floor(x*4+ur)/4);
   if(ds>=EVEN_FROM){      // courage and output spread over the week: about a seventh of the ghost's weekly points, a bit more on a good day
-    const er=rngFor("co|"+id+"|"+ds),hot=h=>1+(h-1)*0.35,avgHot=1+(1-G.pEp)*(+P.heaterRate||0)*(hot((1.25+G.boost)/2)-1);
+    const er=rngFor("co|"+id+"|"+ds),hot=h=>1+(h-1)*0.35,avgHot=1+(1-G.pEp)*(+P.heaterRate||0)*(hot(1+((1.25+G.boost)/2-1)*G.hot)-1);
     const day=(1+form*CO_SWING)*(ep?1-(1-ep.depth)*CO_SWING:1)*G.epCorrCO*hot(heat)/avgHot*(peak?PEAK.points:1)/(id<PEAK.ranks?1+PEAK.chance*(PEAK.points-1):1);
     const pt=w=>{const s=EVEN_LUCK,n=Math.sqrt(-2*Math.log(1-er()))*Math.cos(2*Math.PI*er());return Math.floor(w/7*day*Math.exp(s*n-s*s/2)*4+er())/4;};
     return {value,raw:x,ep,heater:heat>1,form,streak,courage:capC(pt(G.cWeek)),shipping:pt(G.sWeek),even:true};
@@ -553,8 +560,10 @@ const subjFull=(S,K)=>S.full*(K==null?K_PICK:K)/K_PICK;
 function courageMarks(p,K){const f=subjFull(SUBJ.courage,K);return f>0?Math.min(SUBJ.courage.max,Math.round(p/f*SUBJ.courage.max)):0;}
 function shippingMarks(p,K){const f=subjFull(SUBJ.shipping,K);return f>0?Math.min(SUBJ.shipping.max,Math.round(p/f*SUBJ.shipping.max)):0;}
 const courageFull=K=>subjFull(SUBJ.courage,K),outputFull=K=>subjFull(SUBJ.shipping,K);
-/* one day's paper out of 360: hours, courage and output marks for that day */
-function dayPaper(h,c,s){const hm=hoursMarks(h,1),cm=courageMarks(c,1),sm=shippingMarks(s,1);return {hm,cm,sm,marks:hm+cm+sm};}
+/* one day: courage and output add up over all 7 days of a week, so a day's target is about a seventh of the week's (subjects.*.day) */
+const dayFull=S=>+S.day>0?+S.day:S.full/7,dayPts=(S,p)=>Math.min(S.max,Math.round(p/dayFull(S)*S.max));
+const courageDay=()=>dayFull(SUBJ.courage),outputDay=()=>dayFull(SUBJ.shipping);
+function dayPaper(h,c,s){const hm=hoursMarks(h,1),cm=dayPts(SUBJ.courage,c),sm=dayPts(SUBJ.shipping,s);return {hm,cm,sm,marks:hm+cm+sm};}
 
 /* ===========================================================================
    DAYS, WEEKS, THE DRAW
@@ -721,7 +730,7 @@ function checkEntry(v,old,pending){
   if(dayH>MAXD)errs.push("That makes "+r2(dayH)+"h in one day.");
   if(h>0&&!v.category)errs.push("Pick a category for the hours.");
   const catKey=v.category?canonSub(v.category):null;
-  const cNow=levelSum(cl),cDay=(okDate?myCourageRaw(v.date):0)-(same?levelSum(old.courage):0)+pend.reduce((a,p)=>a+levelSum(p.courage),0)+cNow;
+  const cNow=levelSum(cl),cDay=(okDate?myCourageRaw(v.date):0)+(v.timed?0:pend.reduce((a,p)=>a+levelSum(p.courage),0)+cNow-(same?levelSum(old.courage):0));      // timed: a plan, adds nothing
   if(parseRatings(v.courage).bad.length)errs.push("Courage ratings are 0.25 to 5, in quarter steps (e.g. 5 or 0.5).");
   if(parseRatings(v.output).bad.length)errs.push("Output ratings are 0.25 to 5, in quarter steps (e.g. 3 or 0.25).");
   if(cl.length>MAX_LV)errs.push("That's a lot of courage acts for one entry (max "+MAX_LV+").");
@@ -828,7 +837,8 @@ function runFastTests(){
   eq(courageMarks(SUBJ.courage.full/K_PICK,1),SUBJ.courage.max,"one day: full courage = weekly full / pickDays");
   eq(shippingMarks(SUBJ.shipping.full/K_PICK,1),SUBJ.shipping.max,"one day: full output = weekly full / pickDays");
   eq(courageMarks(SUBJ.courage.full/K_PICK,2),SUBJ.courage.max/2,"two counted days: half the target is half marks");
-  {const p=dayPaper(SUBJ.hours.fullDay,SUBJ.courage.full/K_PICK,SUBJ.shipping.full/K_PICK);eq(p.marks,PAPER_MAX,"a perfect day = full paper");}
+  {const p=dayPaper(SUBJ.hours.fullDay,courageDay(),outputDay());eq(p.marks,PAPER_MAX,"a perfect day = full paper");
+   ok(Math.abs(courageDay()*7/SUBJ.courage.full-1)<.05&&Math.abs(outputDay()*7/SUBJ.shipping.full-1)<.05,"seven days on target = a week on target");}
   eq(levelSum("5 3 1"),9,"levels sum");eq(levelsOf("5, 7, 0, 2").join(),"5,2","only ratings up to 5 are kept");
   eq(levelsOf("0.5 2.25+5").join(),"0.5,2.25,5","quarter-step ratings");eq(parseRatings("0.3 6 x 1").bad.join(),"0.3,6,x","off-step or out-of-range ratings are flagged");
   eq(levelSum("0.25 0.5 5"),5.75,"fractional sums");
@@ -899,9 +909,9 @@ return {
   // engine
   ghostDay,ghostDetail,ghostActs,ghostActsSeen,ghostDayDetail,ghostSeen,ghostMean,ghostParams,curveMean,drawFor,
   weekResults,dayResults,weekProjection,catSplit,splitDays,prevWeekDays,
-  hoursMarks,dayMarks,courageMarks,shippingMarks,dayPaper,courageFull,outputFull,
+  hoursMarks,dayMarks,courageMarks,shippingMarks,dayPaper,courageFull,outputFull,courageDay,outputDay,
   // entries
-  isTask,isOver,plannedOf,spentOf:id=>spentOn(ALL_ROWS,id),kids:(id,all)=>kidsOf(ALL_ROWS,id,all),finishTask,reopenTask,editTask,dropRow,OWN,
+  isTask,isOver,plannedOf,spentOf:id=>spentOn(ALL_ROWS,id),tallyOf:id=>tallyOf(ALL_ROWS,id),kids:(id,all)=>kidsOf(ALL_ROWS,id,all),finishTask,reopenTask,editTask,dropRow,OWN,
   checkEntry,newEntryId,stampNow,describeEntry,MAX_LV,
   runFastTests,
 };
