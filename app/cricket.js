@@ -557,10 +557,10 @@ async function refresh(){
 }
 const isOn=()=>document.body.classList.contains("cricket");
 function game(which){
-  const c=which==="cricket";
+  const c=which==="cricket";if(window.CH)CH.off();
   if(!c){PICK=false;document.body.classList.remove("picking");}
   document.body.classList.toggle("cricket",c);q("#cricketApp").hidden=!c;
-  document.querySelectorAll("[data-game]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.game===which)));
+  document.querySelectorAll(".games [data-game]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.game===which)));
   q('meta[name="theme-color"]').content=c?"#000000":"#0b0807";
   try{localStorage.setItem("ga.game",which);}catch(x){}
   if(c){render();refresh();}
@@ -568,10 +568,10 @@ function game(which){
   if(window.TRAX)c?TRAX.open():TRAX.sync();
   if(c)greet();
 }
-document.querySelectorAll("[data-game]").forEach(b=>b.onclick=()=>game(b.dataset.game));
+document.querySelectorAll(".games [data-game=ghosts],.games [data-game=cricket]").forEach(b=>b.onclick=()=>game(b.dataset.game));
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&isOn())refresh();});
 window.CK={play,game,refresh,go,step,sync};
 let was="";try{was=localStorage.getItem("ga.game")||"";}catch(x){}
 const H=window.GAUI&&window.GAUI.Host;
-if(was==="cricket"&&!(H&&H.kind==="github"&&!H.ready()))game("cricket");
+if(was==="cricket"&&!document.body.matches(".setup,.g-chess,.nogame")&&!(H&&H.kind==="github"&&!H.ready()))game("cricket");
 })();

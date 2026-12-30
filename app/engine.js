@@ -85,7 +85,7 @@ function entriesFromCsv(text){
    by hand, each on its own day with its own ratings. Ticking a to-do that has entries just closes it; ticking one that has
    none logs the plan as one entry (id + OWN) on the day it is ticked. */
 const isTask=e=>!!e&&!e.todo&&!e.gone&&!e.parent&&e.plan!=null&&e.plan!=="";      // a finished to-do
-const isOver=e=>/^gc/.test(e.id||"");                                             // an over entered in the Cricket tab
+const isOver=e=>/^g[cs]/.test(e.id||"");                                          // an over from the Cricket tab (gc) or a chess session (gs)
 const plannedOf=e=>e.todo?+e.hours||0:+e.plan||0;
 const kidsOf=(list,id,all)=>list.filter(e=>e.parent===id&&(all||!e.gone));
 const spentOn=(list,id)=>r2(kidsOf(list,id).reduce((a,e)=>a+(+e.hours||0),0));
@@ -144,8 +144,17 @@ function entriesToCsv(list){
   return CSV_COLS.join(",")+"\n"+sorted.map(e=>CSV_COLS.map(k=>csvField(k==="todo"||k==="gone"?(e[k]?"1":""):k==="hours"?r2(+e[k]||0):(k==="courage"||k==="output")?levelsOf(e[k]).join(" "):e[k])).join(",")).join("\n")+(sorted.length?"\n":"");
 }
 
-function makeEngine(DB){
-const CFG=DB.config||{};
+/* the people who log here (config.people). The first one keeps the original file and draw. */
+function peopleOf(DB){
+  const c=DB.config||{},L=(DB.people||[]).filter(p=>p&&p.id&&p.file);
+  return L.length?L:[{id:"me",name:c.myName||"You",file:"entries.csv"}];
+}
+/* who = the id of the person playing on this device: "me" in everything below. The others are
+   rivals: on the same boards, with the entries from their own files (setRivals). */
+function makeEngine(DB,who){
+const PEOPLE=peopleOf(DB),ME=PEOPLE.find(p=>p.id===who)||PEOPLE[0],RIVALS=PEOPLE.filter(p=>p!==ME);
+const CFG=Object.assign({},DB.config,{myName:ME.name});
+const drawKey=p=>p===PEOPLE[0]?"me":"person:"+p.id;      // the same draw whichever device looks at it
 const F=DB.field||{};
 const TOTAL_PLAYERS=Math.max(1,Math.round(+CFG.players||294));
 const SUBJ_IN=CFG.subjects||{};
@@ -164,11 +173,13 @@ const PAPER_MAX=SUBJ.hours.max+SUBJ.courage.max+SUBJ.shipping.max;
 const BEFORE=(DB.field||{}).before||null,isOld=ds=>!!(BEFORE&&ds&&ds<BEFORE.until);
 const mkRoster=list=>{const name={},persona={};(list||[]).forEach(row=>{if(!row)return;const id=row[0],nm=row[1],ps=row[2];if(nm)name[id]=nm;if(ps)persona[id]=ps});return {name,persona}};
 const ROSTER=mkRoster(DB.roster),ROSTER_OLD=BEFORE&&BEFORE.roster?mkRoster(BEFORE.roster):ROSTER;
-function nameOf(id,ds){return (isOld(ds)?ROSTER_OLD:ROSTER).name[id]||("Player "+id)}
+function realNameOf(id,ds){return (isOld(ds)?ROSTER_OLD:ROSTER).name[id]||("Player "+id)}
+/* what ME calls the players: people[].names, in roster order; a blank keeps the roster's name. Same player underneath. */
+function nameOf(id,ds){return (ME.names||[])[id]||realNameOf(id,ds)}
 
 /* ---- clock: recomputed by refreshClock() so the app survives midnight ---- */
 const SEASON_S=CFG.seasonStart||ymd(new Date());
-const SEASON=parseYmd(SEASON_S);
+const START_S=ME.from&&ME.from>SEASON_S?ME.from:SEASON_S,SEASON=parseYmd(START_S);      // START_S: ME's own first day (people[].from)
 const HOL=new Set(DB.holidays||[]);
 let ASOF,TODAY_S,WEEK_LIST,FINAL_WEEKS,CLOCK_NOW;
 /* the game day runs dayStartHour -> dayStartHour (4AM -> 4AM): before 4AM it's
@@ -225,10 +236,10 @@ function fmtClock(h){const hh=((Math.floor(h)%24)+24)%24,mm=Math.round((h-Math.f
 const normCat=s=>String(s==null?"":s).trim().replace(/\s+/g," ").toLowerCase();
 const MAIN_ORDER=[],SUB_MAIN={},SUB_CANON_LABEL={},ALIAS={},SUB_LIST=[];
 (function(){
-  const cats=DB.categories||{};
+  const cats=ME.categories||DB.categories||{};
   for(const main in cats){MAIN_ORDER.push(main);for(const s of cats[main]){SUB_MAIN[normCat(s)]=main;SUB_CANON_LABEL[normCat(s)]=String(s).trim();SUB_LIST.push(String(s).trim());}}
   if(MAIN_ORDER.indexOf("Others")<0)MAIN_ORDER.push("Others");
-  const al=DB.aliases||{};
+  const al=ME.aliases||DB.aliases||{};
   for(const a in al)ALIAS[normCat(a)]=normCat(al[a]);
 })();
 const FALLBACK_MAIN="Others";
@@ -259,6 +270,25 @@ function setEntries(list){
     }
   }
 }
+/* the other people: id -> per-date hours, courage, output. Counted exactly like yours. */
+let RIV={};
+function setRivals(lists){
+  RIV={};
+  for(const p of RIVALS){
+    const d={};
+    for(const e of (lists&&lists[p.id])||[]){
+      if(!e||e.todo||e.gone||!e.date)continue;
+      const x=d[e.date]=d[e.date]||{h:0,c:0,s:0,list:[]};x.h+=+e.hours||0;
+      if(isTask(e))continue;
+      x.c+=levelSum(e.courage);x.s+=levelSum(e.output);x.list.push(e);
+    }
+    RIV[p.id]=d;
+  }
+}
+const rivalKey=p=>"p:"+p.id;
+const rivalsOn=ds=>RIVALS.filter(p=>!p.from||ds>=p.from);
+function rivalDay(p,ds){const x=(RIV[p.id]||{})[ds];return x?{h:x.h,c:capC(x.c),s:x.s,list:x.list}:{h:0,c:0,s:0,list:[]};}
+const rivalActs=(key,ds)=>{const p=RIVALS.find(p=>rivalKey(p)===key);return p?rivalDay(p,ds):null;};
 function mySessions(ds,catKey){
   if(!catKey)return MY_BY_DATE[ds]||0;
   const m=MY_BY_DATE_CAT[ds];return m?(m[catKey]||0):0;
@@ -484,7 +514,7 @@ function ghostSeen(id,ds,now){
 const ACT_TOP={0.25:0.25,0.5:0.5,1:1.25,2:2.5,3:3.5,4:4.5,5:5.25},ACT_W={0.25:2,0.5:5,1:9,2:7,3:4,4:1.5,5:0.8};
 const ACTS=new Map();
 function ghostActs(id,ds,lib){
-  const nm=nameOf(id,ds),p=lib&&lib.players&&lib.players[nm];
+  const nm=realNameOf(id,ds),p=lib&&lib.players&&lib.players[nm];
   if(!p||isOld(ds)||ds<EVEN_FROM||ds<SEASON_S)return null;
   // worked out in blocks of 8 weeks, so opening a day stays quick however long the season runs
   const from=EVEN_FROM>SEASON_S?EVEN_FROM:SEASON_S,blk=Math.floor((dayIndex(ds)-dayIndex(from))/56),ak=id+"|"+blk;
@@ -582,7 +612,7 @@ function drawFor(pid,ws,pred){
   return picked;
 }
 function buildWeeks(){
-  const w0=mondayOf(SEASON),weeks=[];
+  const w0=mondayOf(SEASON),weeks=[];       // SEASON = your own first day
   for(let k=0;;k++){
     const start=addDays(w0,7*k);
     if(start>ASOF)break;
@@ -593,7 +623,7 @@ function buildWeeks(){
   return weeks;
 }
 function sortRows(rows,key,tie){
-  rows.sort((a,b)=>b[key]-a[key]||(tie?b[tie]-a[tie]:0)||(a.me?-1:b.me?1:a.id-b.id));
+  rows.sort((a,b)=>b[key]-a[key]||(tie?b[tie]-a[tie]:0)||(a.me?-1:b.me?1:a.rival?-1:b.rival?1:a.id-b.id));
   rows.forEach((r,i)=>r.rank=i+1);
   return rows;
 }
@@ -614,7 +644,11 @@ function weekResults(ws,catKey){
     rows.push(mk(id,false,vals,c,s,drawFor(id,ws)));
   }
   {let c=0,s=0;const vals=dates.map((ds,i)=>{if(!game[i])return 0;c+=myCourage(ds);s+=myShipping(ds);return mySessions(ds,catKey);});
-   rows.push(mk(-1,true,vals,c,s,drawFor("me",ws)));}
+   rows.push(mk(-1,true,vals,c,s,drawFor(drawKey(ME),ws)));}
+  for(const p of rivalsOn(ws)){
+    let c=0,s=0;const vals=dates.map((ds,i)=>{if(!game[i])return 0;const d=rivalDay(p,ds);c+=d.c;s+=d.s;return d.h;});
+    rows.push(Object.assign(mk(rivalKey(p),false,vals,c,s,drawFor(drawKey(p),ws)),{rival:true,name:p.name}));
+  }
   const byExp=rows.slice();sortRows(byExp,"expMarks","expH");byExp.forEach(r=>r.expRank=r.rank);
   sortRows(rows,"marks","score");
   return {ws,dates,game,n,K,rows,me:rows.find(r=>r.me)};
@@ -628,6 +662,7 @@ function dayResults(ds,catKey,now){
   }
   const h=mySessions(ds,catKey),c=myCourage(ds),sh=myShipping(ds);
   rows.push(Object.assign({id:-1,me:true,name:CFG.myName||"You",v:h,c,s:sh},dayPaper(h,c,sh)));
+  for(const p of rivalsOn(ds)){const d=rivalDay(p,ds);rows.push(Object.assign({id:rivalKey(p),me:false,rival:true,name:p.name,v:d.h,c:d.c,s:d.s},dayPaper(d.h,d.c,d.s)));}
   sortRows(rows,"marks","v");
   return rows;
 }
@@ -653,6 +688,10 @@ function weekProjection(ws,now){
     for(const ds of el){const v=ghostSeen(id,ds,now);t+=v.h;c+=v.c;s+=v.s;}
     const exp=hoursMarks(t/e,1)+courageMarks(c,n,ws)+shippingMarks(s,n,ws);
     g.push({id,t,c,s,exp});
+  }
+  for(const p of rivalsOn(ws)){
+    let t=0,c=0,s=0;for(const ds of el){const d=rivalDay(p,ds);t+=d.h;c+=d.c;s+=d.s;}
+    g.push({id:rivalKey(p),rival:true,name:p.name,t,c,s,exp:hoursMarks(t/e,1)+courageMarks(c,n,ws)+shippingMarks(s,n,ws)});
   }
   const my=el.map(ds=>mySessions(ds,null));
   const myTot=my.reduce((a,b)=>a+b,0);
@@ -722,7 +761,7 @@ function checkEntry(v,old,pending){
   const okDate=/^\d{4}-\d{2}-\d{2}$/.test(v.date||"");
   if(!okDate)errs.push("Pick a date.");
   else if(v.date>TODAY_S)errs.push("That date is in the future.");
-  else if(v.date<SEASON_S)errs.push("That's before the season started ("+SEASON_S+").");
+  else if(v.date<START_S)errs.push("That's before the season started ("+START_S+").");
   if(isNaN(+v.hours)||h<0)errs.push("Hours must be a number.");
   else if(h>MAXD)errs.push("Hours look too high (max "+MAXD+").");
   const same=!!(old&&old.date===v.date);
@@ -748,7 +787,7 @@ function checkEntry(v,old,pending){
 function checkTodo(v){
   const errs=[],h=+v.hours||0;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(v.date||""))errs.push("Pick a date.");
-  else if(v.date<SEASON_S)errs.push("That's before the season started ("+SEASON_S+").");
+  else if(v.date<START_S)errs.push("That's before the season started ("+START_S+").");
   else if(v.date>ymd(addDays(parseYmd(TODAY_S),60)))errs.push("That's more than 60 days ahead.");
   if(isNaN(+v.hours)||h<0)errs.push("Hours must be a number.");
   else if(h>MAXD)errs.push("Hours look too high (max "+MAXD+").");
@@ -869,7 +908,7 @@ function runFastTests(){
   const sigs=new Set();for(let id=0;id<40;id++)sigs.add([...drawFor(id,ws0,()=>true)].sort().join());
   ok(sigs.size>5,"draws are independent across players");
   eq(drawFor("me",ws0,ds=>ds===ws0).size,1,"one game day in a week -> it counts");
-  ok(!isGameDay(ymd(addDays(SEASON,-1)))&&isGameDay(SEASON_S)===!HOL.has(SEASON_S),"season start is the first game day");
+  ok(!isGameDay(ymd(addDays(parseYmd(SEASON_S),-1)))&&isGameDay(SEASON_S)===!HOL.has(SEASON_S)||START_S>SEASON_S,"season start is the first game day");
   // scoring (on a week of real-season dates, so it uses whatever entries are loaded)
   const R=weekResults(ymd(mondayOf(SEASON)),null);
   ok(R.rows.every(r=>Math.abs(r.score-R.dates.reduce((s,ds,i)=>s+(r.drawn.has(ds)?r.vals[i]:0),0))<1e-9),"hours score = sum of drawn days");
@@ -898,7 +937,7 @@ return {
   setEntries,entries:()=>ENTRIES,todos:()=>TODOS,allRows:()=>ALL_ROWS,checkTodo,describeTodo,entriesFromCsv,entriesToCsv,CSV_COLS,
   // clock
   refreshClock,get ASOF(){return ASOF},get TODAY_S(){return TODAY_S},get WEEK_LIST(){return WEEK_LIST},get FINAL_WEEKS(){return FINAL_WEEKS},
-  SEASON_S,SEASON,HOL,CFG,SUBJ,PAPER_MAX,TOTAL_PLAYERS,K_PICK,MAXD,
+  SEASON_S:START_S,SEASON,HOL,CFG,PEOPLE,ME,RIVALS,setRivals,rivalActs,realNameOf,SUBJ,PAPER_MAX,TOTAL_PLAYERS,K_PICK,MAXD,
   // helpers
   ymd,parseYmd,addDays,mondayOf,dowOf,r2,nameOf,isGhosted,isGameDay,weekDates,gameDate,ghostWindow,ghostFrac,isDayOver,postedShare,fmtClock,LATEST_END,DAY_START,
   canonSub,mainOf,isMapped,SUB_LIST,MAIN_ORDER,
@@ -915,7 +954,7 @@ return {
 };
 }
 
-const api={makeEngine,parseCsv,entriesFromCsv,entriesToCsv,CSV_COLS,levelsOf,levelSum,parseRatings};
+const api={makeEngine,peopleOf,parseCsv,entriesFromCsv,entriesToCsv,CSV_COLS,levelsOf,levelSum,parseRatings};
 if(typeof module!=="undefined"&&module.exports)module.exports=api;
 else root.GAEngine=api;
 })(typeof window!=="undefined"?window:globalThis);

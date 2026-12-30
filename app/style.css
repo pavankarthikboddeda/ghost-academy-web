@@ -455,7 +455,7 @@ button.ttime::after{content:"";display:inline-block;width:5px;height:5px;margin:
 /* folded: the heading and the start of the dare on one line */
 .dare[hidden]{display:none;}
 .dfold{display:flex;align-items:baseline;gap:12px;}.dfold>span:first-child{white-space:nowrap;}
-.dpeek{flex:1;min-width:0;font-family:"Iowan Old Style",Palatino,Georgia,serif;font-size:14px;letter-spacing:0;text-transform:none;color:var(--ink-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.dpeek{flex:1;min-width:0;font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;font-size:14px;letter-spacing:0;text-transform:none;color:var(--ink-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .dfold[aria-expanded="true"] .dpeek{visibility:hidden;}
 .dfold::after{flex:none;}
 
@@ -475,3 +475,14 @@ button.ttime::after{content:"";display:inline-block;width:5px;height:5px;margin:
 /* best of the others: name and acts, then the board's own marks */
 .act.best{grid-template-columns:minmax(0,1fr) auto;gap:16px;}.act.best .ap{color:var(--ink-soft);font-size:13px;white-space:nowrap;}.act.best .c{color:#d9b765;}.act.best .o{color:#8fc79a;}
 @media (max-width:560px){.act.best{grid-template-columns:1fr;gap:0;padding:5px 0;}.act.best .ap{text-align:left;}}
+
+/* who is playing on this device */
+.who{font-family:inherit;font-size:15px;font-weight:600;line-height:1;background:none;border:0;padding:8px 10px 2px;color:var(--ink);cursor:pointer;}
+.who::after{content:"";display:inline-block;width:5px;height:5px;margin:0 0 3px 7px;border:solid var(--ink-soft);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);}
+.whov{text-align:center;padding:44px 24px 48px;}
+.whov h2{margin:0 0 18px;font-size:20px;font-weight:600;color:var(--ink);}
+.whov button{display:block;margin:0 auto;padding:10px 24px;background:none;border:0;font-family:inherit;font-size:28px;font-weight:700;line-height:1.2;color:var(--maroon-deep);cursor:pointer;}
+.whov button:hover{text-decoration:underline;text-underline-offset:5px;text-decoration-thickness:1px;}
+.whov p{margin:20px 0 0;font-size:13px;color:var(--ink-soft);}
+body.setup .who,body.setup .games,body.nogame .games{display:none;}
+.row.rival{font-weight:700;box-shadow:inset 4px 0 0 var(--gold);}

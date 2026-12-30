@@ -15,16 +15,18 @@
 <meta name="theme-color" content="#0b0807" />
 <link rel="stylesheet" href="style.css" />
 <link rel="stylesheet" href="cricket.css" />
+<link rel="stylesheet" href="chess.css" />
 <script src="../config.js"></script>
 <script src="engine.js"></script>
 </head>
 <body>
-<div class="games" role="group" aria-label="Game"><button type="button" data-game="ghosts" aria-pressed="true">Ghost Academy</button><button type="button" data-game="cricket" aria-pressed="false">EA Sports 07</button></div>
+<div class="games" role="group" aria-label="Game"><button type="button" data-game="ghosts" aria-pressed="true">Ghost Academy</button><button type="button" data-game="cricket" aria-pressed="false">EA Sports 07</button><button type="button" data-game="chess" aria-pressed="false">Chess</button></div>
 <main id="cricketApp" hidden></main>
+<main id="chessApp" hidden></main>
 <div class="sheet">
   <header>
     <div class="src" id="src"></div>
-    <button class="logbtn" id="logBtn" title="Log an entry (⌘N)">＋ Log</button>
+    <button class="logbtn" id="logBtn" title="Log an entry">＋ Log</button>
     <svg class="crest" viewBox="0 0 48 54" aria-hidden="true">
       <path d="M24 1 L46 8 V28 C46 42 36 50 24 53 C12 50 2 42 2 28 V8 Z" fill="#fbf4df" stroke="#641722" stroke-width="2"/>
       <path d="M24 12 C18 12 15 16 15 22 C15 30 19 36 24 39 C29 36 33 30 33 22 C33 16 30 12 24 12 Z" fill="#641722"/>
@@ -33,6 +35,7 @@
     </svg>
     <p class="kicker">Department of Sustained Output</p>
     <h1>Ghost Academy</h1>
+    <button type="button" class="who" id="whoBtn" title="Switch player on this device" hidden></button>
     <p class="motto">disciplina · ludus · constantia</p>
   </header>
 
@@ -45,6 +48,8 @@
     <button class="tab" id="tab-log" role="tab" aria-selected="false">Log</button>
     <button class="tab" id="tab-siri" role="tab" aria-selected="false" hidden>Siri</button>
   </div>
+
+  <section id="whoView" class="whov" hidden><h2>Who’s playing?</h2><div id="whoList"></div><p>This device remembers. To switch, tap the name at the top.</p></section>
 
   <section id="setupView" hidden>
     <form class="setup" id="setupForm" autocomplete="off">
@@ -96,5 +101,7 @@
 <script src="trax.js"></script>
 <script src="commentary.js"></script>
 <script src="cricket.js"></script>
+<script src="chess-live.js"></script>
+<script src="chess.js"></script>
 </body>
 </html>

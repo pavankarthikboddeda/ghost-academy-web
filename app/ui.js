@@ -8,7 +8,7 @@
    Only entries created since the app was opened can be edited or deleted.
    =========================================================================== */
 "use strict";
-const {makeEngine,entriesFromCsv,entriesToCsv,levelsOf,levelSum}=window.GAEngine;
+const {makeEngine,peopleOf,entriesFromCsv,entriesToCsv,levelsOf,levelSum}=window.GAEngine;
 let GA,CFG,SUBJ;                 // built in boot(), once config.js is loaded
 // config.js (`const DB`) sits next to the app on the Mac; on the web it is read from GitHub
 const LOCAL_DB=typeof DB!=="undefined"?DB:null;
@@ -32,6 +32,11 @@ const plural=(n,w)=>n+" "+(n===1?w:(/[^aeiou]y$/.test(w)?w.slice(0,-1)+"ies":w+"
    =========================================================================== */
 const SESS={get:()=>{try{return JSON.parse(sessionStorage.getItem("ga.session")||"[]")}catch(e){return []}},
             add:id=>{try{const a=SESS.get();a.push(id);sessionStorage.setItem("ga.session",JSON.stringify(a))}catch(e){}}};
+/* WHO is playing on this device: asked once, then kept in this browser's storage */
+const WHO={KEY:"ga.who",get:()=>{try{return localStorage.getItem(WHO.KEY)||""}catch(e){return ""}},
+  set:id=>{try{localStorage.setItem(WHO.KEY,id);}catch(e){}try{navigator.storage.persist().catch(()=>{});}catch(e){}},      // persist: ask the browser not to clear it
+  clear:()=>{try{localStorage.removeItem(WHO.KEY);}catch(e){}}};
+let FILE="entries.csv",OTHERS=[];      // this person's file, and the other people [{id,file}]; set in boot()
 class Conflict extends Error{}
 function b64encode(text){
   const bytes=new TextEncoder().encode(text);let bin="";
@@ -76,17 +81,21 @@ const GH={
 const Host=(()=>{
   const h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.ga;
   if(h)return {kind:"app",
-    load:force=>h.postMessage({op:"load",force:!!force}),
+    load:async force=>{
+      const r=await h.postMessage({op:"load",force:!!force,file:FILE,others:OTHERS.map(o=>o.file).join(",")});
+      if(FILE!=="entries.csv"&&(!r||r.file!==FILE))throw new Error("This Mac app is an older build that only knows one player. Quit it and open it again (or rebuild it).");
+      return r;},
     save:async(csv,message,created)=>{
-      const r=await h.postMessage({op:"save",csv,message,created:[].concat(created||[]).join(",")});
+      const r=await h.postMessage({op:"save",file:FILE,csv,message,created:[].concat(created||[]).join(",")});
       if(r&&r.conflict)throw new Conflict("entries.csv changed (synced from the other device)");
       return r;},
     notes:async()=>(await h.postMessage({op:"notes"})).notes,tick:ids=>h.postMessage({op:"tick",ids})};
-  const readFile=()=>fetch("../data/entries.csv",{cache:"no-store"}).then(r=>r.ok?r.text():"").catch(()=>"");
+  const readFile=f=>fetch("../data/"+(f||FILE),{cache:"no-store"}).then(r=>r.ok?r.text():"").catch(()=>"");
+  const readOthers=async()=>{const o={};for(const p of OTHERS)o[p.file]=await readFile(p.file);return o;};
   if(/[?&]mock=1/.test(location.search)){
     let mem=null,notes=[["m1","Add talk to the washing machine guy",36e5],["m2","sang for 30 minutes",864e5]].map(([id,text,ago])=>({id,text,at:Date.now()-ago}));
     return {kind:"mock",notes:async()=>notes,tick:async ids=>{notes=notes.filter(n=>!ids.includes(n.id));},
-      load:async()=>{if(mem==null)mem=await readFile();return {csv:mem,sessionIds:SESS.get(),where:"mock (in memory)"};},
+      load:async()=>{if(mem==null)mem=await readFile();return {csv:mem,sessionIds:SESS.get(),where:"mock (in memory)",others:await readOthers()};},
       save:async(csv,message,created)=>{mem=csv;[].concat(created||[]).forEach(SESS.add);return {ok:true,commit:"mock000",message};}};
   }
   if(!LOCAL_DB||/[?&]github=1/.test(location.search)){
@@ -94,25 +103,26 @@ const Host=(()=>{
     return {kind:"github",
       ready:()=>{const s=GH.settings();return !!(s&&s.token&&s.repo&&s.branch);},
       loadConfig:async()=>evalConfig((await GH.read(GH.settings(),"config.js")).text),
-      load:async()=>{
-        const s=GH.settings(),f=await GH.read(s,"data/entries.csv");
+      load:async(force,mineOnly)=>{
+        const s=GH.settings(),others={};
+        const [f]=await Promise.all([GH.read(s,"data/"+FILE)].concat(mineOnly?[]:OTHERS.map(o=>GH.read(s,"data/"+o.file).then(r=>{others[o.file]=r.text;}).catch(e=>console.warn(o.file,e)))));
         sha=f.sha;
-        return {csv:f.text,sessionIds:SESS.get(),branch:s.branch,where:s.repo+"@"+s.branch};
+        return {csv:f.text,others,sessionIds:SESS.get(),branch:s.branch,where:s.repo+"@"+s.branch};
       },
       save:async(csv,message,created)=>{
         const s=GH.settings();
         const body={message:message+"\n\n(logged from "+(navigator.standalone?"the iPhone app":"the web app")+")",content:b64encode(csv),branch:s.branch};
         if(sha)body.sha=sha;
-        const r=await GH.call(s,"data/entries.csv",{method:"PUT",body:JSON.stringify(body)});
+        const r=await GH.call(s,"data/"+FILE,{method:"PUT",body:JSON.stringify(body)});
         if(r.status===409||r.status===422)throw new Conflict("entries.csv changed on GitHub");
-        if(!r.ok)throw await GH.fail(r,"write entries.csv");
+        if(!r.ok)throw await GH.fail(r,"write "+FILE);
         const j=await r.json();sha=j.content&&j.content.sha;
         [].concat(created||[]).forEach(SESS.add);
         return {ok:true,commit:j.commit&&j.commit.sha,pushed:true};
       }};
   }
   return {kind:"browser",
-    load:async()=>({csv:await readFile(),sessionIds:[],where:"entries.csv"}),
+    load:async()=>({csv:await readFile(),sessionIds:[],where:FILE,others:await readOthers()}),
     save:async()=>{throw new Error("Read-only in a browser. Open the Ghost Academy app to log.");}};
 })();
 
@@ -126,14 +136,21 @@ async function loadEntries(force){
   HOST_INFO=res||{};
   SESSION=new Set((res&&res.sessionIds)||[]);
   const list=entriesFromCsv((res&&res.csv)||"");
-  GA.setEntries(list);LOADED=true;
+  GA.setEntries(list);LOADED=true;setOthers(res);
   renderSrc();
   return list;
+}
+/* the other people's entries, for the boards; one that couldn't be read keeps what was there */
+const OTHER_CSV={};
+function setOthers(res){
+  const o=res&&res.others;if(!o)return;
+  for(const p of OTHERS)if(o[p.file]!=null)OTHER_CSV[p.id]=o[p.file];
+  GA.setRivals(Object.fromEntries(Object.entries(OTHER_CSV).map(([id,t])=>[id,entriesFromCsv(t)])));
 }
 function renderSrc(){
   const parts=[];
   if(Host.kind==="app"){
-    parts.push("data/entries.csv"+(HOST_INFO.branch?" · "+esc(HOST_INFO.branch):""));
+    parts.push("data/"+FILE+(HOST_INFO.branch?" · "+esc(HOST_INFO.branch):""));
     if(HOST_INFO.syncError)parts.push(`<span class="ro" title="${esc(HOST_INFO.syncError)}">not synced</span>`);
     else if(HOST_INFO.syncing)parts.push("syncing…");
   }
@@ -142,7 +159,7 @@ function renderSrc(){
   else parts.push(`<span class="ro">read-only</span> · open the app to log`);
   if(PEND.length)parts.push("saving…");
   parts.push(plural(GA.entries().length,"entry"));
-  if(LOADED&&window.CK)window.CK.sync();       // the Cricket tab reads its overs from the same entries
+  if(LOADED&&window.CK&&GA.ME.game==="cricket")window.CK.sync();if(LOADED&&window.CH&&GA.ME.game==="chess")window.CH.sync();       // the Cricket tab reads its overs from the same entries
   $("#src").innerHTML=parts.join("<br>");
   const out=$("#ghOut");
   if(out)out.onclick=e=>{e.preventDefault();if(confirm("Disconnect this device from GitHub? The token is removed from this device."))disconnect();};
@@ -151,7 +168,7 @@ function renderSrc(){
    file changed underneath us (the other device saved), read again and retry. */
 async function mutate(fn,message,created){
   for(let attempt=1;;attempt++){
-    const res=await Host.load(true);
+    const res=await Host.load(true,true);
     HOST_INFO=res||{};
     SESSION=new Set((res&&res.sessionIds)||[]);
     const next=fn(entriesFromCsv((res&&res.csv)||""));
@@ -171,6 +188,7 @@ async function mutate(fn,message,created){
 let PEND=[],saveQ=Promise.resolve();
 function commit(fn,message,created,verb){
   const local=fn(GA.allRows().map(e=>Object.assign({},e)));   // throws on a bad change: nothing happens
+  if(GA.ME!==GA.PEOPLE[0])message=message.replace(/^GA:/,"GA "+GA.ME.name+":");
   const job={fn};PEND.push(job);
   [].concat(created||[]).forEach(id=>SESSION.add(id));
   GA.setEntries(local);renderSrc();rerender();toast(verb+" · saving…");
@@ -204,7 +222,7 @@ function foldList(sel){
     const rows=[...list.querySelectorAll(".row")],me=rows.findIndex(r=>r.classList.contains("you"));let from=-1;
     const more=(a,b)=>`<button type="button" class="rest">${a===b?"#"+a:`#${a} to #${b}`}</button>`;
     rows.forEach((r,i)=>{
-      const keep=ALL_ROWS||i<10||Math.abs(i-me)<=3||r.getAttribute("aria-expanded")==="true";r.classList.toggle("off",!keep);
+      const keep=ALL_ROWS||i<10||r.classList.contains("rival")||Math.abs(i-me)<=3||r.getAttribute("aria-expanded")==="true";r.classList.toggle("off",!keep);
       if(!keep&&from<0)from=i;if(keep&&from>=0){r.insertAdjacentHTML("beforebegin",more(from+1,i));from=-1;}
     });
     if(from>=0)list.insertAdjacentHTML("beforeend",more(from+1,rows.length));
@@ -294,7 +312,7 @@ const TICKED=new Map();          // id -> the day it was ticked on: a late to-do
 const fmtT=h=>h>0&&h<1?Math.round(h*60)+"m":fmtH(h)+"h";
 const titleOf=e=>e.note||e.courage_what||e.output_what||e.category||"to-do";
 /* "Cricket: McCullum 8 · topic [tag]" -> what to show for an over */
-const overOf=e=>{const m=/^Cricket: (.+? -?\d+) · (.*?)(?: \[[^\]]*\])?$/.exec(e.note||"");return m?{who:m[1],topic:m[2]}:null;};
+const overOf=e=>{const m=/^(?:Cricket|Chess): (.+? -?\d+%?) · (.*?)(?: \[[^\]]*\])?$/.exec(e.note||"");return m?{who:m[1],topic:m[2]}:null;};
 const kidLabel=e=>{const o=overOf(e);return o?o.who:e.note||(e.id.endsWith(GA.OWN)?"Logged when done":"Time");};
 const OPEN=new Set();              // to-dos whose time entries are showing
 /* one line per to-do, open or finished; click it to edit */
@@ -314,7 +332,7 @@ function todoHtml(e){
     <button type="button" class="tcheck${on?" on":""}" ${done?`data-undo="${esc(e.id)}" title="Move it back to the to-do list" aria-label="Not done"`:`data-done="${esc(e.id)}" title="${ahead?"Planned for a later day":kids.length?"Done: its entries are already counted":"Tick it, then press Log it"}" aria-label="Done"`} aria-pressed="${on}"${ahead||ro?" disabled":""}></button>
     <button type="button" class="tmain" data-edit="${esc(e.id)}" title="Edit"><span class="ttl">${esc(title)}</span><span class="tmeta">${m.join(" · ")}</span></button>
     ${kids.length?`<button type="button" class="ttime" data-open="${esc(e.id)}" aria-expanded="${!!open}" title="${plural(kids.length,"entry")}">${time}</button>`:`<span class="ttime">${time}</span>`}
-    ${done||ro?"<span></span>":`<button type="button" class="tplay" data-play="${esc(e.id)}" title="Play an over for this" aria-label="Play an over for ${esc(title)}"></button>`}
+    ${done||ro?"<span></span>":`<button type="button" class="tplay" data-play="${esc(e.id)}" title="${GA.ME.game==="chess"?"Play a game with this":"Play an over for this"}" aria-label="Play: ${esc(title)}"${GA.ME.game?"":" hidden"}></button>`}
     ${open?`<div class="tkids">${kids.map(k=>`<div><span>${fmtD(GA.parseYmd(k.date))}</span><span>${[esc(kidLabel(k)),...rated(k)].join(" · ")}</span><span>${+k.hours?fmtT(+k.hours):""}</span></div>`).join("")}</div>`:""}</div>`;
 }
 /* an entry's own courage and output */
@@ -331,7 +349,7 @@ function dayHtml(list,shown){
 }
 function bindEntryActions(root){
   root.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{const id=b.dataset.open;OPEN.has(id)?OPEN.delete(id):OPEN.add(id);RENDER[currentTab]();});
-  root.querySelectorAll("[data-play]").forEach(b=>b.onclick=()=>{if(window.CK)window.CK.play(b.dataset.play);});
+  root.querySelectorAll("[data-play]").forEach(b=>b.onclick=()=>{const g=GA.ME.game==="chess"?window.CH:window.CK;if(g)g.play(b.dataset.play);});
   root.querySelectorAll("[data-edit]").forEach(b=>b.onclick=()=>openForm(GA.allRows().find(e=>e.id===b.dataset.edit)));
   root.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>{const id=b.dataset.done,day=currentTab==="today"&&selDay?selDay:GA.TODAY_S;
     if(GA.kids(id).length){saveTicked(new Map([[id,day]]));return;}      // its time is already logged, so there is nothing to check: done at once
@@ -390,13 +408,13 @@ function renderToday(){
   html+=dareHtml(selDay)+logList+fieldBestHtml(selDay,now);
   html+=`<div class="list-head r6"><span class="r-num">Rank</span><span>Name</span><span class="sc" title="Hours marks">H</span><span class="sc" title="Courage marks">C</span><span class="sc" title="Output marks">O</span><span class="r-num">Total</span></div>
     <div class="list" id="todayList">${rows.map(r=>{
-      const c=["row","r6"];if(r.me)c.push("you");if(r.rank<=3)c.push("top3");if(!r.me&&GA.isGhosted(r.id,selDay))c.push("ghosted");
-      const roll=r.me?"":`<span class="id">#${String(r.id).padStart(3,"0")}</span>`;
+      const c=["row","r6"];if(r.me)c.push("you");if(r.rank<=3)c.push("top3");if(r.rival)c.push("rival");else if(!r.me&&GA.isGhosted(r.id,selDay))c.push("ghosted");
+      const roll=r.me||r.rival?"":`<span class="id">#${String(r.id).padStart(3,"0")}</span>`;
       return `<div class="${c.join(" ")}"${r.me?"":` data-g="${r.id}" data-n="${esc(r.name)}"`}><span class="rank">${r.rank}</span><span class="nm">${esc(r.name)}${roll}</span>
         <span class="sc" title="${fmtH(r.v)}h">${r.hm}</span><span class="sc" title="${pts(r.c)} courage">${r.cm}</span><span class="sc" title="${pts(r.s)} output">${r.sm}</span>
         <span class="tot">${r.marks}<small class="mk">${fmtH(r.v)}h</small></span></div>`;
     }).join("")}</div>`;
-  body.innerHTML=html;bindDayNav();bindEntryActions(body);bindGhostRows("#todayList",id=>ghostDayHtml(id,selDay,new Date()));foldList("#todayList");
+  body.innerHTML=html;bindDayNav();bindEntryActions(body);bindGhostRows("#todayList",id=>typeof id==="string"?rivalHtml(id,[selDay]):ghostDayHtml(id,selDay,new Date()));foldList("#todayList");
 }
 /* ===========================================================================
    WHAT THE OTHERS DID — entries from data/ghosts.js, under their row
@@ -423,6 +441,13 @@ function ghostDayHtml(id,ds,now){
     if(b&&b.acts.length)yest=`<p class="when">Yesterday</p>${b.acts.slice().sort((p,q)=>q.pt-p.pt).map(x=>actHtml(x)).join("")}<p class="hrs">${b.hours.map(([w,v])=>`${esc(w)} ${fmtH(v)}h`).join(" · ")}</p>`;}
   return `<div class="gday"><p class="who">${esc(a.who)}</p>${yest?`<p class="when">Today so far</p>`:""}${big.map(x=>actHtml(x)).join("")||`<p class="who">Nothing yet ${ds===GA.TODAY_S?"today":"this day"}.</p>`}
     <p class="hrs">${hrs}</p>${yest}<p class="mind">${esc(a.mind)}</p></div>`;
+}
+/* what the other person logged on these days */
+function rivalHtml(key,dates){
+  const list=dates.flatMap(ds=>GA.isGameDay(ds)?GA.rivalActs(key,ds).list:[]),hrs={};
+  for(const e of list)if(+e.hours){const c=e.category||"Others";hrs[c]=(hrs[c]||0)+(+e.hours);}
+  const acts=list.flatMap(e=>[["o","output"],["c","courage"]].filter(([,k])=>levelSum(e[k])).map(([k,n])=>({k,pt:levelSum(e[n]),t:e[n+"_what"]||e.note||e.category||""}))).sort((a,b)=>b.pt-a.pt).slice(0,8);
+  return `<div class="gday">${acts.map(x=>actHtml(x)).join("")}<p class="hrs">${Object.entries(hrs).sort((a,b)=>b[1]-a[1]).map(([w,v])=>`${esc(w)} ${fmtH(v)}h`).join(" · ")||(acts.length?"":"Nothing logged yet.")}</p></div>`;
 }
 function ghostWeekHtml(id,dates){
   const all=dates.map(ds=>GA.isGameDay(ds)?GA.ghostActs(id,ds,LIB):null).filter(Boolean);if(!all.length)return "";
@@ -483,10 +508,10 @@ function fieldBestHtml(ds,now){
 }
 /* rows open and close on click; html(id) gives what goes under the row */
 function bindGhostRows(sel,html){
-  const list=$(sel);if(!list||!LIB)return;
+  const list=$(sel);if(!list)return;
   list.querySelectorAll(".row[data-g]").forEach(row=>{
-    const id=+row.dataset.g,inner=()=>html(id);
-    if(!GA.nameOf(id)||!LIB.players[row.dataset.n]||!inner())return;
+    const riv=row.classList.contains("rival"),id=riv?row.dataset.g:+row.dataset.g,inner=()=>html(id);
+    if(!riv&&!(LIB&&LIB.players[GA.realNameOf(id)])||!inner())return;
     row.classList.add("opens");row.tabIndex=0;row.setAttribute("role","button");
     const set=on=>{const nx=row.nextElementSibling;if(nx&&nx.classList.contains("gday"))nx.remove();row.setAttribute("aria-expanded",on);if(on)row.insertAdjacentHTML("afterend",inner());};
     const flip=()=>{const on=row.getAttribute("aria-expanded")!=="true";if(on)list.querySelectorAll('.row[aria-expanded="true"]').forEach(r=>{r.setAttribute("aria-expanded",false);const n=r.nextElementSibling;if(n&&n.classList.contains("gday"))n.remove();});openRow=on?id:null;set(on);};
@@ -530,16 +555,16 @@ function renderWeek(){
   html+=`<div class="you-card"><div class="you-rank">${band}<small>PROJECTED</small></div>
     <div class="you-mid"><div class="name">${esc(CFG.myName||"You")}</div>
       <div class="gap">Expected around <b>P${pr.exp}</b>. Best draw of your days so far → P${pr.best}, worst → P${pr.worst}.</div>
-      <div class="gap">You're on <b>${pr.mid}</b> marks · the #10 pace so far is <b>${pr.tenth}</b>.</div></div>
+      <div class="gap">You're on <b>${pr.mid}</b> marks · the #10 pace so far is <b>${pr.tenth}</b>.</div>${pr.g.filter(g=>g.rival).map(g=>`<div class="gap">${esc(g.name)} is on <b>${g.exp}</b>${pr.mid===g.exp?": level":`: you're ${Math.abs(pr.mid-g.exp)} ${pr.mid>g.exp?"ahead":"behind"}`}.</div>`).join("")}</div>
     <div class="you-total"><div class="n">${pr.mid}<span class="of">/${GA.PAPER_MAX}</span></div><div class="lbl">marks so far</div></div></div>`;
   html+=P;
   html+=catSplitHtml(dates,null,true);
   if(vis==="full"){
-    const rows=pr.g.map(g=>({id:g.id,me:false,name:GA.nameOf(g.id),x:g.exp}));
+    const rows=pr.g.map(g=>({id:g.id,me:false,rival:g.rival,name:g.rival?g.name:GA.nameOf(g.id),x:g.exp}));
     rows.push({id:-1,me:true,name:CFG.myName||"You",x:pr.mid});
     rows.sort((a,b)=>b.x-a.x||(a.me?-1:b.me?1:a.id-b.id));rows.forEach((r,i)=>r.rank=i+1);
     html+=`<div class="list-head"><span class="r-num">Rank</span><span>Name (expected)</span><span class="r-num">Marks</span></div>
-      <div class="list" id="weekList">${rows.map(r=>{const c=["row"];if(r.me)c.push("you");if(!r.me&&GA.isGhosted(r.id))c.push("ghosted");
+      <div class="list" id="weekList">${rows.map(r=>{const c=["row"];if(r.me)c.push("you");if(r.rival)c.push("rival");else if(!r.me&&GA.isGhosted(r.id))c.push("ghosted");
         return `<div class="${c.join(" ")}"><span class="rank">${r.rank}</span><span class="nm">${esc(r.name)}</span><span class="tot">${r.x}</span></div>`;}).join("")}</div>`;
   }else{
     html+=`<div class="sealed">Ghost standings are sealed until the draw.</div>`;
@@ -578,8 +603,8 @@ function renderResults(){
   html+=catSplitHtml(R.dates,me.drawn,false);
   html+=`<div class="list-head r7"><span class="r-num">Rank</span><span>Name</span><span class="h-dots">Drawn</span><span class="sc" title="Hours marks">H</span><span class="sc" title="Courage marks">C</span><span class="sc" title="Output marks">O</span><span class="r-num">Total</span></div>
     <div class="list" id="resList">${R.rows.map(r=>{
-      const c=["row","r7"];if(r.me)c.push("you");if(r.rank<=3)c.push("top3");if(!r.me&&GA.isGhosted(r.id,W.ws))c.push("ghosted");
-      const roll=r.me?"":`<span class="id">#${String(r.id).padStart(3,"0")}</span>`;
+      const c=["row","r7"];if(r.me)c.push("you");if(r.rank<=3)c.push("top3");if(r.rival)c.push("rival");else if(!r.me&&GA.isGhosted(r.id,W.ws))c.push("ghosted");
+      const roll=r.me||r.rival?"":`<span class="id">#${String(r.id).padStart(3,"0")}</span>`;
       const dots=R.dates.map((ds,i)=>`<i class="dot${r.drawn.has(ds)?" on":""}${R.game[i]?"":" off"}" title="${GA.dowOf(ds)} ${fmtH(r.vals[i])}h${r.drawn.has(ds)?" · drawn":""}"></i>`).join("");
       return `<div class="${c.join(" ")}"${r.me?"":` data-g="${r.id}" data-n="${esc(r.name)}"`}><span class="rank">${r.rank}</span><span class="nm">${esc(r.name)}${roll}</span><span class="dots">${dots}</span>
         <span class="sc" title="${fmtH(r.score)}h drawn">${r.hm}</span><span class="sc" title="${pts(r.courage)} courage">${r.cm}</span><span class="sc" title="${pts(r.shipping)} output">${r.sm}</span>
@@ -590,7 +615,7 @@ function renderResults(){
   if(p)p.onclick=()=>{selWeek--;renderResults();};
   if(n)n.onclick=()=>{selWeek++;renderResults();};
   bindCats(body,renderResults);
-  bindGhostRows("#resList",id=>ghostWeekHtml(id,R.dates));
+  bindGhostRows("#resList",id=>typeof id==="string"?rivalHtml(id,R.dates):ghostWeekHtml(id,R.dates));
   foldList("#resList");
 }
 
@@ -662,7 +687,7 @@ function renderLog(){
   const mine=[...SESSION].filter(id=>list.some(e=>e.id===id)).length;
   let html=`<div class="loghint">${mine?`You can edit or delete the ${plural(mine,"entry")} made since the app was opened.`:"Entries made since the app was opened can be edited or deleted."} Older ones are locked. To-dos can always be changed, finished ones too.${Host.kind==="browser"?" <b>This browser view is read-only.</b>":""}</div>`;
   const todos=GA.todos();
-  if(!list.length&&!todos.length){$("#logBody").innerHTML=html+`<div class="empty">Nothing logged yet this season. Press <b>＋ Log</b> (or ⌘N) to add your first entry.</div>`;return;}
+  if(!list.length&&!todos.length){$("#logBody").innerHTML=html+`<div class="empty">Nothing logged yet this season. Press <b>＋ Log</b> ${/Mac|iPhone|iPad/.test(navigator.platform)?" (or ⌘N)":""} to add your first entry.</div>`;return;}
   const byDate={},tByDate={};list.forEach(e=>(byDate[e.date]=byDate[e.date]||[]).push(e));
   todos.forEach(e=>{(tByDate[e.date]=tByDate[e.date]||[]).push(e);byDate[e.date]=byDate[e.date]||[];});
   html+=Object.keys(byDate).sort().reverse().map(ds=>{
@@ -943,7 +968,7 @@ function deleteEntry(id){            // true when it went ahead
   const e=GA.allRows().find(x=>x.id===id);if(!e)return;
   const task=e.todo||GA.isTask(e),rest=task?GA.kids(id).filter(k=>k.id!==id+GA.OWN):[],over=GA.isOver(e);
   if(!task&&!SESSION.has(id)){toast("That entry is locked.",true);return;}
-  if(!confirm(task?"Delete this to-do?\n\n"+titleOf(e)+(rest.length?`\n\nThe ${fmtT(GA.r2(rest.reduce((a,k)=>a+(+k.hours||0),0)))} already spent on it stays logged.`:""):over?"Take this time out of Ghost Academy? The over stays in its match.":"Delete this entry?\n\n"+GA.describeEntry(e)))return;
+  if(!confirm(task?"Delete this to-do?\n\n"+titleOf(e)+(rest.length?`\n\nThe ${fmtT(GA.r2(rest.reduce((a,k)=>a+(+k.hours||0),0)))} already spent on it stays logged.`:""):over?(/^gs/.test(id)?"Delete this session? It comes out of its game and Ghost Academy.":"Take this time out of Ghost Academy? The over stays in its match."):"Delete this entry?\n\n"+GA.describeEntry(e)))return;
   try{
     commit(list=>GA.dropRow(list,id),
       task?"GA: delete to-do "+GA.describeTodo(e):"GA: delete "+GA.describeEntry(e),[],"Deleted");return true;
@@ -1032,7 +1057,6 @@ function rerender(){
 async function init(){
   TABS.forEach(t=>$("#tab-"+t).addEventListener("click",()=>showTab(t)));
   $("#logBtn").onclick=()=>openForm(null);
-  $("#tab-siri").hidden=!Host.notes;          // only the Mac app can read Reminders
   $("#setupForm").addEventListener("submit",connect);
   if(Host.kind==="github"&&!Host.ready()){showSetup();return;}
   await boot();
@@ -1060,11 +1084,35 @@ async function connect(ev){
   catch(e){GH.clear();showSetup(String(e&&e.message||e));}
   finally{$("#gGo").disabled=false;$("#gGo").textContent="Connect";}
 }
-function disconnect(){GH.clear();location.reload();}
+function disconnect(){GH.clear();WHO.clear();location.reload();}
+/* "Who's playing?": once per device. Read-only and mock pages don't ask (?who=<id> picks). */
+function askWho(people){
+  if(window.CK)window.CK.game("ghosts");
+  document.body.classList.add("setup");$("#setupView").hidden=true;$("#whoView").hidden=false;
+  $("#whoList").innerHTML=people.map(p=>`<button type="button" data-who="${esc(p.id)}">${esc(p.name)}</button>`).join("");
+  return new Promise(ok=>document.querySelectorAll("[data-who]").forEach(b=>b.onclick=()=>{WHO.set(b.dataset.who);$("#whoView").hidden=true;document.body.classList.remove("setup");ok(b.dataset.who);}));
+}
+async function whoPlays(people){
+  const url=(/[?&]who=([\w-]+)/.exec(location.search)||[])[1],known=id=>people.some(p=>p.id===id);
+  if(Host.kind==="mock"||Host.kind==="browser")return known(url)?url:people[0].id;
+  if(people.length<2)return people[0].id;
+  return known(WHO.get())?WHO.get():askWho(people);
+}
+function switchWho(){
+  if(PEND.length){toast("Still saving. Try again in a moment.",true);return;}
+  WHO.clear();location.reload();
+}
 let booted=false;
 async function boot(){
   const db=Host.kind==="github"?await Host.loadConfig():LOCAL_DB;
-  GA=makeEngine(db);CFG=GA.CFG;SUBJ=GA.SUBJ;GOALS=db.goals||{};
+  const people=peopleOf(db),who=people.length>1?await whoPlays(people):people[0].id;
+  GA=makeEngine(db,who);CFG=GA.CFG;SUBJ=GA.SUBJ;GOALS=GA.ME.goals||db.goals||{};
+  FILE=GA.ME.file;OTHERS=GA.RIVALS.map(p=>({id:p.id,file:p.file}));
+  if(people.length<2&&!GA.ME.game)GA.ME.game="cricket";
+  document.body.classList.add(GA.ME.game?"g-"+GA.ME.game:"nogame");
+  if(document.body.classList.contains("cricket")&&GA.ME.game!=="cricket"&&window.CK)window.CK.game("ghosts");
+  $("#tab-siri").hidden=!Host.notes||GA.ME!==people[0];          // only the Mac app can read Reminders, and they're the first person's
+  {const w=$("#whoBtn");w.hidden=people.length<2;w.textContent=CFG.myName;w.onclick=switchWho;}
   if(Host.kind==="github")await loadEntries(true);    // fail here (bad token) before showing anything
   document.body.classList.remove("setup");$("#setupView").hidden=true;
   if(booted)return;booted=true;
@@ -1087,11 +1135,12 @@ async function boot(){
   });
   if(Host.kind!=="github"){
     try{await loadEntries(true);}
-    catch(e){toast("Couldn't read entries.csv: "+(e&&e.message||e),true);}
+    catch(e){toast("Couldn't read "+FILE+": "+(e&&e.message||e),true);}
   }
-  showTab("today");loadGhosts();loadDares();
+  showTab("today");loadGhosts();loadDares();if(GA.ME.game==="chess"&&window.CH)window.CH.ready();
   // refresh: every 10 min (ghosts keep posting), and when the window comes back
   if(!CFG.asOfDate)setInterval(()=>{if($("#scrim").hidden)rerender();},600000);
+  setInterval(()=>{if(document.visibilityState==="visible")refreshFromHost(true);},120000);      // what the other one logged shows up by itself
   document.addEventListener("visibilitychange",async()=>{
     if(document.visibilityState==="visible"&&$("#scrim").hidden&&!PEND.length){try{await loadEntries(false);}catch(e){}rerender();}
   });
@@ -1099,6 +1148,12 @@ async function boot(){
   if(r.fail)toast("Self-tests: "+r.fail+" failed — see the console",true);
 }
 /* the Mac app calls this after a background sync changed entries.csv */
-async function refreshFromHost(){if(!booted||!$("#scrim").hidden||PEND.length)return;try{await loadEntries(false);}catch(e){}rerender();}
+async function refreshFromHost(onlyIfNew){
+  if(!booted||!$("#scrim").hidden||PEND.length)return;
+  const now=()=>JSON.stringify([GA.allRows(),OTHER_CSV]),was=now();
+  try{await loadEntries(false);}catch(e){}
+  if(PEND.length){applyPending();return;}
+  if(onlyIfNew!==true||now()!==was)rerender();
+}
 window.GAUI={get GA(){return GA},get loaded(){return LOADED},commit,mine:id=>SESSION.has(id),Host,GH,openForm,showTab,refresh:refreshFromHost,siri:()=>{if(booted&&currentTab==="siri")loadNotes();}};
 init();
