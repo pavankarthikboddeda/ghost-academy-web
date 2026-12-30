@@ -386,7 +386,7 @@ function renderToday(){
   html+=`<div class="you-card"><div class="you-rank">#${me.rank}<small>OF ${rows.length}</small></div>
     <div class="you-mid"><div class="name">${esc(me.name)}</div>${gap}${capNote}</div>
     <div class="you-total"><div class="n">${me.marks}<span class="of">/${GA.PAPER_MAX}</span></div><div class="lbl">marks today</div></div></div>`;
-  html+=paper({m:me.hm,d:`${fmtH(me.v)}h of ${SUBJ.hours.fullDay}`},{m:me.cm,d:`${pts(me.c)} of ${GA.r2(GA.courageDay())}`},{m:me.sm,d:`${pts(me.s)} of ${GA.r2(GA.outputDay())}`});
+  html+=paper({m:me.hm,d:`${fmtH(me.v)}h of ${SUBJ.hours.fullDay}`},{m:me.cm,d:`${pts(me.c)} of ${GA.r2(SUBJ.courage.day)}`},{m:me.sm,d:`${pts(me.s)} of ${GA.r2(SUBJ.shipping.day)}`});
   html+=dareHtml(selDay)+logList+fieldBestHtml(selDay,now);
   html+=`<div class="list-head r6"><span class="r-num">Rank</span><span>Name</span><span class="sc" title="Hours marks">H</span><span class="sc" title="Courage marks">C</span><span class="sc" title="Output marks">O</span><span class="r-num">Total</span></div>
     <div class="list" id="todayList">${rows.map(r=>{
@@ -518,8 +518,8 @@ function renderWeek(){
   if(!pr){body.innerHTML=html+`<div class="empty">No game days played yet this week.</div>`;return;}
   const P=paper(
     {m:pr.hmMid,d:`${fmtH(pr.myTot)}h · avg ${fmtH(pr.myAvg)}/day`},
-    {m:pr.cm,d:`${pts(pr.myC)} · ${GA.r2(GA.courageFull(pr.K))} = full`},
-    {m:pr.sm,d:`${pts(pr.myS)} · ${GA.r2(GA.outputFull(pr.K))} = full`});
+    {m:pr.cm,d:`${pts(pr.myC)} · ${GA.r2(GA.courageFull(pr.n,pr.ws))} = full`},
+    {m:pr.sm,d:`${pts(pr.myS)} · ${GA.r2(GA.outputFull(pr.n,pr.ws))} = full`});
   if(vis==="hidden"){
     html+=`<div class="you-card"><div class="you-rank">?<small>SEALED</small></div>
       <div class="you-mid"><div class="name">${esc(CFG.myName||"You")}</div><div class="gap">${fmtH(pr.myTot)}h over ${plural(pr.e,"day")} · ${pts(pr.myC)} courage · ${pts(pr.myS)} output</div></div>
@@ -573,7 +573,7 @@ function renderResults(){
     <div class="you-mid"><div class="name">${esc(me.name)}</div>${gap}
       <div class="gap">Draw luck: ${luck>=0?"+":""}${luck} marks vs your average draw (would have been P${me.expRank}).</div></div>
     <div class="you-total"><div class="n">${me.marks}<span class="of">/${GA.PAPER_MAX}</span></div><div class="lbl">marks</div></div></div>`;
-  html+=paper({m:me.hm,d:`${fmtH(me.score)}h on drawn days`},{m:me.cm,d:`${pts(me.courage)} of ${GA.r2(GA.courageFull(R.K))}`},{m:me.sm,d:`${pts(me.shipping)} of ${GA.r2(GA.outputFull(R.K))}`});
+  html+=paper({m:me.hm,d:`${fmtH(me.score)}h on drawn days`},{m:me.cm,d:`${pts(me.courage)} of ${GA.r2(GA.courageFull(R.n,R.ws))}`},{m:me.sm,d:`${pts(me.shipping)} of ${GA.r2(GA.outputFull(R.n,R.ws))}`});
   html+=`<div class="section-title">Your draw (hours)</div>`+dayCells(R.dates,me.vals,me.drawn);
   html+=catSplitHtml(R.dates,me.drawn,false);
   html+=`<div class="list-head r7"><span class="r-num">Rank</span><span>Name</span><span class="h-dots">Drawn</span><span class="sc" title="Hours marks">H</span><span class="sc" title="Courage marks">C</span><span class="sc" title="Output marks">O</span><span class="r-num">Total</span></div>
@@ -1071,7 +1071,7 @@ async function boot(){
   // the rules, once, at the top of the form (targets from config.js)
   {const C=SUBJ.courage,O=SUBJ.shipping;
    $("#fLegend").innerHTML=`<b>C</b> courage · <b>O</b> output: type a rating per act, 0.25–5 (e.g. <code>5 0.5</code>). `+
-     `Courage: max ${GA.C_CAP} a day, <b>${C.full} a week = ${C.max}</b>. Output: <b>${O.full} a week = ${O.max}</b>.`;}
+     `Full marks: <b>${C.day}</b> courage and <b>${O.day}</b> output a day; your week is the average of its days.`;}
   $("#fCancel").onclick=closeForm;
   $("#fDelete").onclick=()=>{const id=subject&&subject.id;if(id&&deleteEntry(id))closeForm();};
   $("#fAdd").onclick=()=>addRow(null,true);

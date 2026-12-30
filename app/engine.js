@@ -151,8 +151,8 @@ const TOTAL_PLAYERS=Math.max(1,Math.round(+CFG.players||294));
 const SUBJ_IN=CFG.subjects||{};
 const SUBJ={
   hours:   Object.assign({fullDay:14,max:120},SUBJ_IN.hours),
-  courage: Object.assign({dailyCap:10,full:50,max:120},SUBJ_IN.courage),
-  shipping:Object.assign({full:25,max:120},SUBJ_IN.output||SUBJ_IN.shipping),
+  courage: Object.assign({dailyCap:10,day:10,max:120},SUBJ_IN.courage),
+  shipping:Object.assign({day:5,max:120},SUBJ_IN.output||SUBJ_IN.shipping),
 };
 const C_CAP=+SUBJ.courage.dailyCap>0?+SUBJ.courage.dailyCap:Infinity;
 const capC=p=>Math.min(C_CAP,p);
@@ -307,7 +307,7 @@ const RATING_JIT=Math.max(0,Math.min(1,F.ratingLuck==null?0.3:+F.ratingLuck));
 const CO_SWING=Math.max(0,Math.min(1,F.courageOutputSwing==null?0.5:+F.courageOutputSwing));
 const PEAK=Object.assign({ranks:0,chance:0,hours:1,points:1},F.peakDays);
 const EVEN_FROM=F.evenFrom||"0000",EVEN_LUCK=F.evenLuck==null?0.12:+F.evenLuck;
-const BIG=Math.max(0,Math.min(1,F.bigDays==null?1:+F.bigDays)),PAIR=(SUBJ.shipping.max/SUBJ.shipping.full)/(SUBJ.courage.max/SUBJ.courage.full);
+const BIG=Math.max(0,Math.min(1,F.bigDays==null?1:+F.bigDays)),PAIR=(SUBJ.shipping.max/SUBJ.shipping.day)/(SUBJ.courage.max/SUBJ.courage.day);
 const STR_TILT=Math.max(0,Math.min(0.5,F.strengthTilt==null?0.12:+F.strengthTilt));
 const S_CURVE=mkCurve(F.shippingCurve,[[1,3],[TOTAL_PLAYERS,0]]),S_CURVE_OLD=OLD.shippingCurve?mkCurve(OLD.shippingCurve):S_CURVE;
 function curveAt(C,rank){
@@ -415,7 +415,7 @@ function ghostDayDetail(id,ds){
   if(isOld(mate)||HOL.has(mate)||HOL.has(ds))return d;
   const m=baseDay(id,mate);if(d.ep||m.ep)return d;      // no big things on a lapse day
   const up=k%2===0,ship=up?d:m,brave=up?m:d;      // ship: gains output, gives courage
-  const x=Math.max(0,Math.floor(Math.min(ship.courage/PAIR,brave.shipping,(Math.min(C_CAP,Math.max(courageDay(),brave.courage))-brave.courage)/PAIR,5.25-ship.shipping)*sz[k>>1]*BIG*4)/4);
+  const x=Math.max(0,Math.floor(Math.min(ship.courage/PAIR,brave.shipping,(Math.min(C_CAP,Math.max(SUBJ.courage.day,brave.courage))-brave.courage)/PAIR,5.25-ship.shipping)*sz[k>>1]*BIG*4)/4);
   if(x>0){d.shipping+=up?x:-x;d.courage+=(up?-x:x)*PAIR;}
   return d;
 }
@@ -553,17 +553,18 @@ const K_PICK=Math.max(1,Math.min(7,Math.round(CFG.pickDays==null?5:+CFG.pickDays
 function hoursMarks(sum,K){if(!K)return 0;return Math.min(SUBJ.hours.max,Math.round(sum/K/SUBJ.hours.fullDay*SUBJ.hours.max));}
 function dayMarks(h){return hoursMarks(h,1)}
 /* courage / output: weekly points (courage already capped per day) → marks */
-/* courage and output targets scale with the days that count: 50 courage /
-   25 output for a full week of K_PICK drawn days, so 10 / 5 per counted day.
-   K = counted days (a short week, e.g. the season's first, or 1 for a day). */
-const subjFull=(S,K)=>S.full*(K==null?K_PICK:K)/K_PICK;
-function courageMarks(p,K){const f=subjFull(SUBJ.courage,K);return f>0?Math.min(SUBJ.courage.max,Math.round(p/f*SUBJ.courage.max)):0;}
-function shippingMarks(p,K){const f=subjFull(SUBJ.shipping,K);return f>0?Math.min(SUBJ.shipping.max,Math.round(p/f*SUBJ.shipping.max)):0;}
-const courageFull=K=>subjFull(SUBJ.courage,K),outputFull=K=>subjFull(SUBJ.shipping,K);
-/* one day: courage and output add up over all 7 days of a week, so a day's target is about a seventh of the week's (subjects.*.day) */
-const dayFull=S=>+S.day>0?+S.day:S.full/7,dayPts=(S,p)=>Math.min(S.max,Math.round(p/dayFull(S)*S.max));
-const courageDay=()=>dayFull(SUBJ.courage),outputDay=()=>dayFull(SUBJ.shipping);
-function dayPaper(h,c,s){const hm=hoursMarks(h,1),cm=dayPts(SUBJ.courage,c),sm=dayPts(SUBJ.shipping,s);return {hm,cm,sm,marks:hm+cm+sm};}
+/* a day's full marks are subjects.*.day (10 courage, 5 output) and a week is the
+   average of its days, so its full marks are day × n (70 and 35 for 7 days).
+   n = the week's game days (fewer in the season's first week or with holidays).
+   Weeks from before field.before.until keep the targets they were played with:
+   5 days' worth (50 and 25), whatever the number of days. */
+const weekFull=(S,n,ws)=>S.day*(isOld(ws)?Math.min(K_PICK,n==null?7:n):n==null?7:n);
+const ptMarks=(S,p,f)=>f>0?Math.min(S.max,Math.round(p/f*S.max)):0;
+const courageFull=(n,ws)=>weekFull(SUBJ.courage,n,ws),outputFull=(n,ws)=>weekFull(SUBJ.shipping,n,ws);
+function courageMarks(p,n,ws){return ptMarks(SUBJ.courage,p,courageFull(n,ws));}
+function shippingMarks(p,n,ws){return ptMarks(SUBJ.shipping,p,outputFull(n,ws));}
+/* one day's paper out of 360 */
+function dayPaper(h,c,s){const hm=hoursMarks(h,1),cm=courageMarks(c,1),sm=shippingMarks(s,1);return {hm,cm,sm,marks:hm+cm+sm};}
 
 /* ===========================================================================
    DAYS, WEEKS, THE DRAW
@@ -602,7 +603,7 @@ function weekResults(ws,catKey){
   const n=game.filter(Boolean).length,K=Math.min(K_PICK,n);
   const mk=(id,me,vals,cour,ship,dr)=>{
     let score=0,total=0;vals.forEach((v,i)=>{total+=v;if(dr.has(dates[i]))score+=v;});
-    const hm=hoursMarks(score,K),cm=courageMarks(cour,K),sm=shippingMarks(ship,K);
+    const hm=hoursMarks(score,K),cm=courageMarks(cour,n,ws),sm=shippingMarks(ship,n,ws);
     const expH=n?total*K/n:0;
     return {id,me,name:me?(CFG.myName||"You"):nameOf(id,ws),vals,drawn:dr,score,total,
       courage:cour,shipping:ship,hm,cm,sm,marks:hm+cm+sm,expH,expMarks:hoursMarks(expH,K)+cm+sm};
@@ -650,7 +651,7 @@ function weekProjection(ws,now){
   for(let id=0;id<TOTAL_PLAYERS;id++){
     let t=0,c=0,s=0;
     for(const ds of el){const v=ghostSeen(id,ds,now);t+=v.h;c+=v.c;s+=v.s;}
-    const exp=hoursMarks(t/e,1)+courageMarks(c,K)+shippingMarks(s,K);
+    const exp=hoursMarks(t/e,1)+courageMarks(c,n,ws)+shippingMarks(s,n,ws);
     g.push({id,t,c,s,exp});
   }
   const my=el.map(ds=>mySessions(ds,null));
@@ -658,12 +659,12 @@ function weekProjection(ws,now){
   const myC=el.reduce((a,ds)=>a+myCourage(ds),0),myS=el.reduce((a,ds)=>a+myShipping(ds),0);
   const asc=my.slice().sort((a,b)=>a-b),desc=asc.slice().reverse();
   const loH=kE?fracSum(asc,kE)/kE:0,hiH=kE?fracSum(desc,kE)/kE:0,midH=myTot/e;
-  const cs=courageMarks(myC,K)+shippingMarks(myS,K);
+  const cs=courageMarks(myC,n,ws)+shippingMarks(myS,n,ws);
   const lo=hoursMarks(loH,1)+cs,hi=hoursMarks(hiH,1)+cs,mid=hoursMarks(midH,1)+cs;
   const rankAt=x=>1+g.filter(v=>v.exp>x).length;
   const sortedExp=g.map(v=>v.exp).sort((a,b)=>b-a);
-  return {n,K,e,el,lo,hi,mid,best:rankAt(hi),worst:rankAt(lo),exp:rankAt(mid),
-    myTot,myAvg:myTot/e,myC,myS,hmMid:hoursMarks(midH,1),cm:courageMarks(myC,K),sm:shippingMarks(myS,K),
+  return {ws,n,K,e,el,lo,hi,mid,best:rankAt(hi),worst:rankAt(lo),exp:rankAt(mid),
+    myTot,myAvg:myTot/e,myC,myS,hmMid:hoursMarks(midH,1),cm:courageMarks(myC,n,ws),sm:shippingMarks(myS,n,ws),
     tenth:sortedExp[9]||0,g};
 }
 
@@ -825,20 +826,17 @@ function runFastTests(){
   eq(hoursMarks(SUBJ.hours.fullDay*K_PICK,K_PICK),SUBJ.hours.max,"a full day on every drawn day = full hours marks");
   eq(hoursMarks(99,K_PICK),SUBJ.hours.max,"hours marks capped");
   eq(hoursMarks(0,K_PICK),0,"no hours = 0");
-  eq(courageMarks(SUBJ.courage.full),SUBJ.courage.max,"courage: full points = full marks");
-  eq(courageMarks(SUBJ.courage.full*3),SUBJ.courage.max,"courage marks capped");
-  eq(shippingMarks(SUBJ.shipping.full),SUBJ.shipping.max,"output: full points = full marks");
-  eq(shippingMarks(SUBJ.shipping.full*3),SUBJ.shipping.max,"output marks capped");
+  eq(courageMarks(courageFull()),SUBJ.courage.max,"courage: full points = full marks");
+  eq(courageMarks(courageFull()*3),SUBJ.courage.max,"courage marks capped");
+  eq(shippingMarks(outputFull()),SUBJ.shipping.max,"output: full points = full marks");
+  eq(shippingMarks(outputFull()*3),SUBJ.shipping.max,"output marks capped");
   ok(Number.isInteger(courageMarks(7))&&Number.isInteger(shippingMarks(7)),"marks are whole numbers");
   if(K_PICK===5&&SUBJ.hours.fullDay===14&&SUBJ.hours.max===120)eq(hoursMarks(70,5),120,"70h on 5 drawn days = 120");
-  if(SUBJ.courage.full===50&&SUBJ.courage.max===120)eq(courageMarks(30),72,"30 courage points = 72");
-  if(SUBJ.shipping.full===25&&SUBJ.shipping.max===120)eq(shippingMarks(20),96,"20 output points = 96");
-  // a day / a short week: targets scale with the counted days
-  eq(courageMarks(SUBJ.courage.full/K_PICK,1),SUBJ.courage.max,"one day: full courage = weekly full / pickDays");
-  eq(shippingMarks(SUBJ.shipping.full/K_PICK,1),SUBJ.shipping.max,"one day: full output = weekly full / pickDays");
-  eq(courageMarks(SUBJ.courage.full/K_PICK,2),SUBJ.courage.max/2,"two counted days: half the target is half marks");
-  {const p=dayPaper(SUBJ.hours.fullDay,courageDay(),outputDay());eq(p.marks,PAPER_MAX,"a perfect day = full paper");
-   ok(Math.abs(courageDay()*7/SUBJ.courage.full-1)<.05&&Math.abs(outputDay()*7/SUBJ.shipping.full-1)<.05,"seven days on target = a week on target");}
+  {const d=[3,6,4,5,5,7,7],sum=d.reduce((a,x)=>a+x,0),avg=d.reduce((a,x)=>a+x/SUBJ.courage.day*SUBJ.courage.max/7,0);
+   ok(Math.abs(courageMarks(sum)-avg)<=.5,"a week's courage marks = the average of its days");}
+  eq(courageFull(1),SUBJ.courage.day,"one day: the day's target");eq(outputFull(2),2*SUBJ.shipping.day,"two-day week: twice the day's target");
+  if(BEFORE&&K_PICK===5&&SUBJ.courage.day===10&&SUBJ.shipping.day===5){eq(courageFull(7,"2026-12-14"),50,"old weeks keep 50 courage");eq(outputFull(7,"2026-12-14"),25,"old weeks keep 25 output");}
+  {const p=dayPaper(SUBJ.hours.fullDay,SUBJ.courage.day,SUBJ.shipping.day);eq(p.marks,PAPER_MAX,"a perfect day = full paper");}
   eq(levelSum("5 3 1"),9,"levels sum");eq(levelsOf("5, 7, 0, 2").join(),"5,2","only ratings up to 5 are kept");
   eq(levelsOf("0.5 2.25+5").join(),"0.5,2.25,5","quarter-step ratings");eq(parseRatings("0.3 6 x 1").bad.join(),"0.3,6,x","off-step or out-of-range ratings are flagged");
   eq(levelSum("0.25 0.5 5"),5.75,"fractional sums");
@@ -909,7 +907,7 @@ return {
   // engine
   ghostDay,ghostDetail,ghostActs,ghostActsSeen,ghostDayDetail,ghostSeen,ghostMean,ghostParams,curveMean,drawFor,
   weekResults,dayResults,weekProjection,catSplit,splitDays,prevWeekDays,
-  hoursMarks,dayMarks,courageMarks,shippingMarks,dayPaper,courageFull,outputFull,courageDay,outputDay,
+  hoursMarks,dayMarks,courageMarks,shippingMarks,dayPaper,courageFull,outputFull,
   // entries
   isTask,isOver,plannedOf,spentOf:id=>spentOn(ALL_ROWS,id),tallyOf:id=>tallyOf(ALL_ROWS,id),kids:(id,all)=>kidsOf(ALL_ROWS,id,all),finishTask,reopenTask,editTask,dropRow,OWN,
   checkEntry,newEntryId,stampNow,describeEntry,MAX_LV,
